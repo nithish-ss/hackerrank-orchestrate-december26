@@ -184,6 +184,7 @@ def main():
             sc=c['scope'].get('max_spend_usd')
             if sid not in scope_remaining: scope_remaining[sid]=float(sc) if sc not in (None,'') else budget
         special_rollout=None
+        comparisons=[]; seen=set()
         explicit_starbucks=('two-market bundle' in qlower and 'seattle video' in qlower and 'boston text' in qlower)
         if explicit_starbucks:
             option_defs=[
@@ -239,7 +240,7 @@ def main():
                 if amount>0:
                     allocations.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':sid},'allocation_usd':int(amount) if float(amount).is_integer() else round(amount,2)})
                     left-=amount; scope_remaining[sid]=max(0,scope_remaining.get(sid,budget)-amount)
-        creative=[]; comparisons=[]; seen=set(); q=req.get('question','').lower()
+        creative=[]; q=req.get('question','').lower()
         if any(t in q for t in ['peer creative','peer ad','from the peer','use the peer']):
             peer=[a for a in ads if a.get('ad_source')=='peer' and a.get('brand') and a['brand'].lower() in q and a['campaign_id']!=req['campaign_id']]
             if peer:
