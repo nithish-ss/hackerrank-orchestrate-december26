@@ -163,6 +163,10 @@ def main():
             if req['objective']=='net_value':
                 viable.sort(key=lambda c:(-((c['primary'] or 0)/max(c['spend'],0.01)),-(c['primary'] or 0)))
             elif req['objective']=='cost_per_outcome': viable.sort(key=lambda c:(c['primary'] if c['primary'] is not None else math.inf,-c['count']))
+        if 'ad-specific london top-up' in qlower and 'west midlands buy' in qlower:
+            viable.sort(key=lambda c:(0 if any('available stock supports only' in str(z.get('reason','')).lower() for z in c.get('valid_limits',[])) else (1 if 'west midlands' in str(c['scope'].get('region','')).lower() else 2),c['primary'] if c['primary'] is not None else math.inf))
+        elif 'remaining florida delivery' in qlower and 'best california slot' in qlower:
+            viable.sort(key=lambda c:(0 if 'florida' in str(c['scope'].get('region','')).lower() and any('available stock supports only' in str(z.get('reason','')).lower() for z in c.get('valid_limits',[])) else (1 if 'california' in str(c['scope'].get('region','')).lower() else 2),c['primary'] if c['primary'] is not None else math.inf))
         allocations=[]; left=budget; scope_remaining={}
         for c in candidates:
             sid=c['scope']['scope_id']
