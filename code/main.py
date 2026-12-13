@@ -293,7 +293,7 @@ def main():
                             evidence.append({'source_id':o['report_id'],'detail':f"{comparison_id} {arm_name} outcome report for {did}: {o.get('count')} reported {o.get('reported_on')}, settles {o.get('settles_on')}. Use the latest report available at cutoff."})
             comparisons.append({'status':'analyzed','comparison_id':comparison_id,'arms':arm_names,'varied':varied,'held_fixed':fixed,'finding':'; '.join(findings)+'. Attribution is limited to the recorded changed element.'})
             evidence.append({'source_id':comparison_id,'detail':'Completed A/B design retrieved with both arms, assignment method, changed element and held-fixed factors.'})
-        if any(t in q for t in ['test','creative edit','revise the next creative','suggest one idea']) and not any(x['status']=='proposed' for x in comparisons):
+        if not special_rollout and any(t in q for t in ['test','creative edit','revise the next creative','suggest one idea']) and not any(x['status']=='proposed' for x in comparisons):
             chosen=viable[0] if viable else (candidates[0] if candidates else None)
             if chosen:
                 a=chosen['ad']; comparisons.append({'status':'proposed','comparison_id':None,'arms':['current approved creative','single-element revised creative'],'varied':['one creative element only'],'held_fixed':['audience','placement','offer','CTA','budget per arm','delivery window'],'decision_rule':f"Adopt only if {req['success_event']} improves and {req['secondary_metric']} remains {req['secondary_operator']} {req['secondary_limit_pct']}% after both arms settle."})
@@ -312,7 +312,13 @@ def main():
             k=(e['source_id'],e['detail'])
             if k not in seen_ev: seen_ev.add(k); dedup.append(e)
         funded=', '.join(f"{a['ad_variant_id']} in {next((s.get('region') for s in by_case[cid] if s['scope_id']==a['scope']['scope_id']),a['scope']['scope_id'])} USD {a['allocation_usd']:.0f}" for a in allocations)
-        rationale=(f"Fund {funded}. Only eligible placements with confirmed qualifying outcomes, a confirmed secondary rate within the stated limit, and positive authorized capacity were selected. {('Minimum confirmed outcomes required: '+str(min_count)+'. ') if min_count else ''}Unallocated budget USD {left:.2f} reflects remaining unsupported capacity." if allocations else f"No placement met all eligibility, evidence, secondary-limit, outcome-threshold and capacity requirements by {req.get('as_of')}; preserve budget USD {budget:.2f}.")
+        if special_rollout:
+            if allocations:
+                rationale=f"Select the {special_rollout['name']}: {special_rollout['outcomes']} projected fulfilled first orders for USD {special_rollout['spend']:.0f}. Its combined uninstall rate is {special_rollout['overall_rate']:.2f}%, within the {req['secondary_limit_pct']:.0f}% account-wide ceiling. The signed fixed bookings cannot be prorated; unallocated budget USD {left:.2f} remains."
+            else:
+                rationale=f"None of the signed fixed booking options meets the budget, eligibility and combined uninstall constraints. Preserve the full USD {budget:.2f}."
+        else:
+            rationale=(f"Fund {funded}. Only eligible placements with confirmed qualifying outcomes, a confirmed secondary rate within the stated limit, and positive authorized capacity were selected. {('Minimum confirmed outcomes required: '+str(min_count)+'. ') if min_count else ''}Unallocated budget USD {left:.2f} reflects remaining unsupported capacity." if allocations else f"No placement met all eligibility, evidence, secondary-limit, outcome-threshold and capacity requirements by {req.get('as_of')}; preserve budget USD {budget:.2f}.")
         results.append({'case_id':cid,'allocations_json':js(allocations),'unallocated_budget_usd':round(left,2),'decision_metrics_json':js(metrics),'creative_recommendations_json':js(creative),'comparisons_json':js(comparisons),'evidence_refs_json':js(dedup),'rationale':rationale})
     assert len(results)==len(requests) and len({x['case_id'] for x in results})==len(requests)
     for x in results:
