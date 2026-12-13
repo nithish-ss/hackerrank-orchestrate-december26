@@ -44,6 +44,78 @@ def per_order_value(req, ad, valid_limits):
     if not math.isfinite(incentive): incentive=0.0
     return value-incentive
 
+def creative_check(ad, valid_limits, deliveries, seg_by):
+    if not valid_limits: return True, None, []
+    note=str(valid_limits[0].get('reason') or '').lower()
+    path=str(ad.get('media_path') or '').lower()
+    copy=str(ad.get('ad_copy') or '')
+    requirement=None; required_path=None; window=None
+    if 'automation setup dialog' in note and 'trigger fields' in note:
+        requirement='served footage must show the automation setup dialog and trigger fields'; window=(2700,6200)
+    elif 'generated draft with its highlights section' in note:
+        requirement='served footage must show the generated draft with its Highlights section'; window=(8700,11600)
+    elif 'original group-chat problem' in note:
+        requirement='served footage must show the original group-chat problem before the build workflow'; window=(0,5200)
+    elif 'populated weekly shift schedule' in note:
+        requirement='served footage must show the populated weekly shift schedule'; window=(6300,11500)
+    elif 'same phones' in note and 'unpriced' in note:
+        requirement='served footage must show the unpriced Same phones proposition'; window=(0,5000)
+    elif 'starting monthly price' in note and 'four-line qualifier' in note:
+        requirement='served footage must show the starting monthly price and four-line qualifier'; window=(8000,12500)
+    elif 'samsung presents' in note and 'cast-led opening' in note:
+        requirement='served footage must include the Samsung presents cast-led opening'; window=(0,2500)
+    elif 'quick share' in note and 'explicitly labeled' in note:
+        requirement='served footage must show the Fold8 screen labeled Quick Share'; window=(9000,12000)
+    elif 'train rider visibly holding the bar' in note:
+        requirement='served footage must introduce the bar with a train rider holding it'; required_path='creme-bars-15s'; window=(0,4000)
+    elif 'salted caramel creme wrapper' in note:
+        requirement='opening footage must show the legible Salted Caramel Creme wrapper'; required_path='creme-bars-6s'; window=(0,1000)
+    elif 'green-sweater discussion shot' in note:
+        requirement='served footage must show the green-sweater discussion shot with no laptop'; required_path='review-agent-work-faster'; window=(0,4000)
+    elif 'open laptop' in note and 'opening shot' in note:
+        requirement='served footage must open with the presenter at an open laptop'; required_path='demo-first-review'; window=(0,4500)
+    elif 'readable example checkout' in note and 'payment-method list' in note:
+        requirement='served footage must show the example checkout and payment-method list'; required_path='share-a-payment-link'; window=(17000,30000)
+    elif 'purple payment links title card' in note:
+        requirement='served footage must show the purple Payment Links title card'; required_path='get-paid-without-code'; window=(20000,26000)
+    elif 'model-check education slot' in note:
+        requirement='use the model-check family-context asset, not the demonstration-only tilted-dresser visual'; required_path='free-kit-family-context'
+    elif 'tilted dresser and open drawers' in note:
+        requirement='use the image showing the tilted dresser and open drawers'; required_path='wall-anchoring-general'
+    elif 'general engineering pdf' in note:
+        requirement='use the general engineering PDF and its general-edition cover'; required_path='api-platform-guide'
+    elif 'financial-services pdf' in note:
+        requirement='use the financial-services PDF and matching edition cover'; required_path='api-platform-finserv-guide'
+    elif 'telugu body copy' in note:
+        requirement='the offer explanation must be in Telugu body copy'
+        if not re.search('[\u0c00-\u0c7f]',copy): return False,requirement,[]
+    elif 'english body copy' in note:
+        requirement='the offer explanation must remain in English body copy'
+        if re.search('[\u0c00-\u0c7f]',copy): return False,requirement,[]
+    elif 'dark device hero' in note:
+        requirement='use the dark device hero image'; required_path='android-trade-in'
+    elif 'light silver device hero' in note:
+        requirement='use the light silver device hero'; required_path='iphone-trade-in'
+    elif 'all-black shoe' in note:
+        requirement='use the all-black shoe image'; required_path='air-monarch-work'
+    elif 'white sku display' in note or 'light upper and contrasting swoosh' in note:
+        requirement='use the white SKU image with a light upper and contrasting Swoosh'; required_path='air-monarch-on-and-off-field'
+    elif 'silent graphic cut' in note:
+        requirement='use the silent graphic cut with the gift promise and Secret Santa search line in the opening second'; required_path='secret-santa-shushing-santa'; window=(0,1500)
+    elif 'live postal booth' in note or 'physical postal service sign' in note:
+        requirement='use the live postal-booth footage with the physical Postal Service sign and purple gift message board'; required_path='secret-santa-jeff'; window=(0,6500)
+    if required_path and required_path not in path:
+        return False,requirement,[]
+    if window:
+        matched=[]
+        for delivery in deliveries:
+            for seg in seg_by[delivery['delivery_id']]:
+                start=float(seg.get('segment_start_ms') or 0); end=float(seg.get('segment_end_ms') or 0)
+                if start < window[1] and end > window[0]:
+                    matched.append(seg)
+        return bool(matched),requirement,matched
+    return True,requirement,[]
+
 def latest_asof(rows, cutoff, date_field='reported_on'):
     eligible=[x for x in rows if not cutoff or not day(x.get(date_field)) or day(x.get(date_field))<=cutoff]
     if not eligible: return None
