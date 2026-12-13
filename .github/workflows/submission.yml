@@ -142,7 +142,7 @@ jobs:
           tool=ChatGPT hosted interface + GitHub connector + GitHub Actions
           model=GPT-6
           Branch=solution/december-hackathon
-          Raw hosted conversation export unavailable; this entry summarizes retained kickoff context and labels the omission. No API keys or private credentials were included.
+          Raw hosted conversation export unavailable; this entry summarizes retained kickoff context and labels the omission. The timestamp is the archive-generation time because the original session/turn timestamps were unavailable. No API keys or private credentials were included.
 
           ## __SESSION_TS__ USER TURN: "should i click comapre ans pull request"
 
@@ -179,7 +179,7 @@ jobs:
           tool=ChatGPT hosted interface + GitHub connector + GitHub Actions
           model=GPT-6
           Branch=solution/december-hackathon
-          No external model API calls were made by the submitted runtime.
+          Original turn timestamp unavailable; this log uses the archive-generation timestamp. No external model API calls were made by the submitted runtime.
           EOF
           sed -i "s/__SESSION_TS__/$SESSION_TS/g" log.txt
           python -m zipfile -c agent-trace.zip agent-trace/
