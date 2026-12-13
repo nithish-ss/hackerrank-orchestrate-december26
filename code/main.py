@@ -31,6 +31,19 @@ def unit_value(req,ad):
         if m: return float(m.group(1))
     return 0.0
 
+def per_order_value(req, ad, valid_limits):
+    value=unit_value(req,ad)
+    for limit in valid_limits:
+        reason=str(limit.get('reason') or '')
+        m=re.search(r'contribution is \\$([0-9]+(?:\\.[0-9]+)?) per qualifying order',reason,re.I)
+        if m:
+            value=float(m.group(1))
+            break
+    try: incentive=float(req.get('incentive_cost_usd') or 0)
+    except Exception: incentive=0.0
+    if not math.isfinite(incentive): incentive=0.0
+    return value-incentive
+
 def latest_asof(rows, cutoff, date_field='reported_on'):
     eligible=[x for x in rows if not cutoff or not day(x.get(date_field)) or day(x.get(date_field))<=cutoff]
     if not eligible: return None
@@ -98,27 +111,40 @@ def main():
                 den=sum(float(z.get('denominator') or 0) for z in srs); num=sum(float(z.get('numerator') or 0) for z in srs)
                 secval=100*num/den if den else None
                 secstatus='confirmed' if den and not pending_secondary else ('partial_window' if den else ('pending' if pending_secondary else 'unavailable'))
-                if req['objective']=='cost_per_outcome': primary=spend/count if count else None; unit='USD'; pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if ors else 'unavailable')))
-                elif req['objective']=='net_value': primary=count*unit_value(req,a['ad_id'])-spend; unit='USD net value'; pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if ors else 'unavailable')))
-                else: primary=count; unit='count'; pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if ors else 'unavailable')))
                 valid_limits=[z for z in limit_by[(s['scope_id'],a['ad_id'])] if not cutoff or (day(z.get('effective_on')) and day(z['effective_on'])<=cutoff and (not z.get('reported_on') or day(z['reported_on'])<=cutoff))]
-                valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min),reverse=True)
+                valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min,str(z.get('limit_id') or '')),reverse=True)
                 cap=float(scope_cap) if scope_cap not in (None,'') else None
                 if valid_limits:
                     lc=valid_limits[0].get('max_spend_usd')
                     if lc is not None: cap=min(cap,float(lc)) if cap is not None else float(lc)
                 if cap is None: cap=budget
                 cap=max(0,cap) if eligible else 0
+                per_order=per_order_value(req,a['ad_id'],valid_limits)
+                qlower=req.get('question','').lower()
+                fixed_block=any(t in qlower for t in ['book at most one complete block','reservations are full-budget alternatives','one paid media reservation','one activation block','fixed media booking','signed indivisible booking'])
+                projected=None
+                if fixed_block:
+                    projected=math.floor((cap*count/spend)+1e-9) if spend>0 else 0
+                    if req['objective']=='net_value':
+                        primary=projected*per_order-cap; unit='USD net contribution'; pstatus='projected' if pstatus=='confirmed' else pstatus
+                    else:
+                        primary=projected; unit='projected outcomes'; pstatus='projected' if pstatus=='confirmed' else pstatus
+                elif req['objective']=='cost_per_outcome':
+                    primary=spend/count if count else None; unit='USD'
+                elif req['objective']=='net_value':
+                    primary=count*per_order-spend; unit='USD net contribution'
+                else:
+                    primary=count; unit='count'
                 limit=float(req['secondary_limit_pct'])
-                meets=None if secval is None else (secval<=limit if req['secondary_operator']=='<=' else secval>=limit)
-                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs})
+                meets=None if secval is None or secstatus!='confirmed' else (secval<=limit if req['secondary_operator']=='<=' else secval>=limit)
+                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs,'fixed_block':fixed_block,'projected':projected,'per_order':per_order,'valid_limits':valid_limits})
                 for o in outcome_latest: evidence.append({'source_id':o['report_id'],'detail':f"{a['ad_id']} qualifying {req['success_event']} count {o['count']} reported {o['reported_on']}."})
                 for z in secondary_latest: evidence.append({'source_id':z['report_id'],'detail':f"{req['secondary_metric']} numerator {z.get('numerator')} denominator {z.get('denominator')}; reported {z.get('reported_on')}, settles {z.get('settles_on')}."})
                 for x in ds: evidence.append({'source_id':x['delivery_id'],'detail':f"{a['ad_id']} delivery {x['delivery_date']}, spend USD {float(x.get('spend_usd') or 0):.2f}, impressions {x.get('impressions')}, clicks {x.get('clicks')}."})
                 for z in valid_limits: evidence.append({'source_id':z['limit_id'],'detail':z.get('reason') or f"Authorized cap USD {z.get('max_spend_usd')}."})
         metrics=[]
         for c in candidates:
-            metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']}})
+            metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'projected_outcomes':c.get('projected'),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']}})
         m=re.search(r'at least\s+(\d+)\s+confirmed outcomes',req.get('question',''),re.I); min_count=int(m.group(1)) if m else 0
         viable=[c for c in candidates if c['eligible'] and c['cap']>0 and c['pstatus']=='confirmed' and c['secstatus']=='confirmed' and c['meets'] is True and c['count']>=min_count]
         if req['objective']=='cost_per_outcome': viable.sort(key=lambda c:(c['primary'] if c['primary'] is not None else math.inf,-c['count']))
