@@ -111,6 +111,7 @@ def main():
                 den=sum(float(z.get('denominator') or 0) for z in srs); num=sum(float(z.get('numerator') or 0) for z in srs)
                 secval=100*num/den if den else None
                 secstatus='confirmed' if den and not pending_secondary else ('partial_window' if den else ('pending' if pending_secondary else 'unavailable'))
+                pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if outcome_latest else 'unavailable')))
                 valid_limits=[z for z in limit_by[(s['scope_id'],a['ad_id'])] if not cutoff or (day(z.get('effective_on')) and day(z['effective_on'])<=cutoff and (not z.get('reported_on') or day(z['reported_on'])<=cutoff))]
                 valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min,str(z.get('limit_id') or '')),reverse=True)
                 cap=float(scope_cap) if scope_cap not in (None,'') else None
