@@ -196,24 +196,53 @@ def main():
             if peer:
                 a=peer[0]; creative.append({'ad_variant_id':None,'element':'peer creative reference','proposed_change':f"Consider adapting the structural idea from {a['brand']}: {str(a.get('ad_copy') or '')[:220]} Keep the client offer, audience and CTA; validate with a controlled test.",'reference':a.get('media_path')})
                 evidence.append({'source_id':a['ad_id'],'detail':f"Peer creative catalog reference from {a['brand']}; not performance evidence or an eligible buy."})
-        for c in candidates:
-            for dlv in c['ds']:
-                for t in test_by[dlv['delivery_id']]:
-                    if t['comparison_id'] in seen or (cutoff and day(t.get('reported_on')) and day(t['reported_on'])>cutoff): continue
-                    seen.add(t['comparison_id']); arms=[x for x in tests if x['comparison_id']==t['comparison_id']]
-                    names=[]; varied=[]; fixed=[]; findings=[]
-                    for arm in arms:
-                        names.append(arm['arm_id']); varied.append(arm.get('changed_element') or ''); fixed.append(arm.get('held_fixed') or '')
-                        ad_delivery=delivery_id.get(arm['delivery_id'])
-                        if not ad_delivery: continue
-                        count=sum(float(o.get('count') or 0) for o in out_by[arm['delivery_id']] if o['event']==req['success_event'] and (not cutoff or day(o.get('reported_on'))<=cutoff) and (not o.get('settles_on') or not cutoff or day(o['settles_on'])<=cutoff))
-                        spend=float(ad_delivery.get('spend_usd') or 0)
-                        zrows=[z for z in sec_by[arm['delivery_id']] if z['metric']==req['secondary_metric'] and z.get('numerator') is not None and (not cutoff or day(z.get('reported_on'))<=cutoff) and (not z.get('settles_on') or not cutoff or day(z['settles_on'])<=cutoff)]
-                        zden=sum(float(z.get('denominator') or 0) for z in zrows); znum=sum(float(z.get('numerator') or 0) for z in zrows)
-                        rate=100*znum/zden if zden else None; cpa=spend/count if count else None
-                        findings.append(f"{arm['arm_id']}: {int(count)} outcomes, spend USD {spend:.2f}, CPA {f'{cpa:.2f}' if cpa is not None else 'pending'}, secondary {f'{rate:.2f}%' if rate is not None else 'pending'}")
-                    comparisons.append({'status':'analyzed','comparison_id':t['comparison_id'],'arms':names,'varied':list(dict.fromkeys(varied)),'held_fixed':list(dict.fromkeys(fixed)),'finding':'; '.join(findings)+'. Only the stated changed element is attributable.'})
-                    evidence.append({'source_id':t['comparison_id'],'detail':'Completed recorded A/B test; arm assignments, changed element and held-fixed factors retrieved.'})
+        relevant_comparisons=set()
+        for candidate in candidates:
+            for dlv in candidate['ds']:
+                for test in test_by[dlv['delivery_id']]:
+                    if not cutoff or not day(test.get('reported_on')) or day(test['reported_on'])<=cutoff:
+                        relevant_comparisons.add(test['comparison_id'])
+        for comparison_id in sorted(relevant_comparisons):
+            arms=[x for x in tests if x['comparison_id']==comparison_id and (not cutoff or not day(x.get('reported_on')) or day(x['reported_on'])<=cutoff)]
+            arm_names=list(dict.fromkeys(x['arm_id'] for x in arms))
+            varied=list(dict.fromkeys((x.get('changed_element') or '').strip() for x in arms if x.get('changed_element')))
+            fixed=list(dict.fromkeys((x.get('held_fixed') or '').strip() for x in arms if x.get('held_fixed')))
+            findings=[]
+            for arm_name in arm_names:
+                arm_rows=[x for x in arms if x['arm_id']==arm_name]
+                d_ids=list(dict.fromkeys(x['delivery_id'] for x in arm_rows))
+                arm_spend=0.0; arm_count=0.0; arm_pending=False; arm_num=0.0; arm_den=0.0; sec_pending=False
+                for did in d_ids:
+                    dlv=delivery_id.get(did)
+                    if not dlv or (cutoff and day(dlv.get('delivery_date')) and day(dlv['delivery_date'])>cutoff): continue
+                    arm_spend+=float(dlv.get('spend_usd') or 0)
+                    olatest=latest_asof([o for o in out_by[did] if o['event']==req['success_event']],cutoff)
+                    if olatest:
+                        if settled_asof(olatest,cutoff): arm_count+=float(olatest.get('count') or 0)
+                        else: arm_pending=True
+                    zlatest=latest_asof([z for z in sec_by[did] if z['metric']==req['secondary_metric']],cutoff)
+                    if zlatest:
+                        if secondary_settled_asof(zlatest,cutoff):
+                            arm_num+=float(zlatest.get('numerator') or 0); arm_den+=float(zlatest.get('denominator') or 0)
+                        else: sec_pending=True
+                arm_rate=100*arm_num/arm_den if arm_den else None
+                if req['objective']=='cost_per_outcome':
+                    arm_primary=f"CPA USD {arm_spend/arm_count:.2f}" if arm_count else "CPA unavailable (zero confirmed outcomes)"
+                elif req['objective']=='net_value':
+                    arm_primary=f"net value USD {arm_count*unit_value(req,ad_id.get(delivery_id[d_ids[0]]['ad_id'],{}).get('ad_id',''))-arm_spend:.2f}" if arm_count and d_ids and delivery_id.get(d_ids[0]) else f"net value pending"
+                else:
+                    arm_primary=f"{int(arm_count)} confirmed outcomes"
+                pass_text=('pending' if sec_pending or not arm_den else ('passes' if (arm_rate<=float(req['secondary_limit_pct']) if req['secondary_operator']=='<=' else arm_rate>=float(req['secondary_limit_pct'])) else 'fails'))
+                secondary_text=f"{arm_rate:.2f}% ({arm_num:.0f}/{arm_den:.0f}, {pass_text})" if arm_rate is not None else f"pending/unavailable ({pass_text})"
+                findings.append(f"{arm_name}: {arm_primary}; {int(arm_count)} confirmed outcomes; spend USD {arm_spend:.2f}; secondary {secondary_text}"+("; primary/secondary result pending at cutoff" if arm_pending else ""))
+                for arm_row in arm_rows:
+                    evidence.append({'source_id':comparison_id,'detail':f"{arm_name} assignment: {arm_row.get('assignment_method')}; changed: {arm_row.get('changed_element')}; held fixed: {arm_row.get('held_fixed')}."})
+                for did in d_ids:
+                    for o in out_by[did]:
+                        if o['event']==req['success_event']:
+                            evidence.append({'source_id':o['report_id'],'detail':f"{comparison_id} {arm_name} outcome report for {did}: {o.get('count')} reported {o.get('reported_on')}, settles {o.get('settles_on')}. Use the latest report available at cutoff."})
+            comparisons.append({'status':'analyzed','comparison_id':comparison_id,'arms':arm_names,'varied':varied,'held_fixed':fixed,'finding':'; '.join(findings)+'. Attribution is limited to the recorded changed element.'})
+            evidence.append({'source_id':comparison_id,'detail':'Completed A/B design retrieved with both arms, assignment method, changed element and held-fixed factors.'})
         if any(t in q for t in ['test','creative edit','revise the next creative','suggest one idea']) and not any(x['status']=='proposed' for x in comparisons):
             chosen=viable[0] if viable else (candidates[0] if candidates else None)
             if chosen:
