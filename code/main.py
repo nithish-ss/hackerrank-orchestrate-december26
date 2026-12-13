@@ -455,11 +455,16 @@ def main():
         selected={x['ad_variant_id'] for x in allocations}
         for c in candidates:
             if c['ad']['ad_id'] not in selected: continue
-            segs=[z for dlv in c['ds'] for z in seg_by[dlv['delivery_id']]]
+            all_segs=[z for dlv in c['ds'] for z in seg_by[dlv['delivery_id']]]
+            segs=c.get('creative_segments') or all_segs
             if segs:
                 z=max(segs,key=lambda x:float(x.get('cta_clicks') or 0)); start=float(z['segment_start_ms'])/1000; end=float(z['segment_end_ms'])/1000
-                creative.append({'ad_variant_id':c['ad']['ad_id'],'element':'video segment','proposed_change':'Preserve and test this segment as an opening candidate; do not claim causality without an isolated test.','reference':f"{start:.2f}s–{end:.2f}s ({z['segment_report_id']})"})
+                change=('Keep the delivered footage that satisfies the signed requirement: '+c['creative_requirement']+'. Do not substitute a non-compliant segment.' if c.get('creative_requirement') else 'Preserve and test this segment as an opening candidate; do not claim causality without an isolated test.')
+                creative.append({'ad_variant_id':c['ad']['ad_id'],'element':'video segment','proposed_change':change,'reference':f"{start:.2f}s–{end:.2f}s ({z['segment_report_id']})"})
                 evidence.append({'source_id':z['segment_report_id'],'detail':f"Video segment {start:.2f}s–{end:.2f}s; {z.get('cta_clicks')} CTA clicks."})
+                break
+            elif c.get('creative_requirement'):
+                creative.append({'ad_variant_id':c['ad']['ad_id'],'element':'approved static asset','proposed_change':'Use the delivered asset that satisfies the signed placement requirement: '+c['creative_requirement']+'. Preserve its approved copy and CTA.','reference':c['ad'].get('media_path')})
                 break
         dedup=[]; seen_ev=set()
         for e in evidence:
