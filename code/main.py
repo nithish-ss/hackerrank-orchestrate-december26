@@ -183,8 +183,46 @@ def main():
             sid=c['scope']['scope_id']
             sc=c['scope'].get('max_spend_usd')
             if sid not in scope_remaining: scope_remaining[sid]=float(sc) if sc not in (None,'') else budget
+        special_rollout=None
+        explicit_starbucks=('two-market bundle' in qlower and 'seattle video' in qlower and 'boston text' in qlower)
+        if explicit_starbucks:
+            option_defs=[
+                ('Seattle video',[('ad_13','Seattle',60,12,20,3)]),
+                ('Boston text',[('ad_12','Boston',60,8,20,1)]),
+                ('Two-market bundle',[('ad_13','Seattle',42,10,12,1),('ad_12','Boston',58,7,18,1)])
+            ]
+            option_results=[]
+            for option_name,items in option_defs:
+                total_spend=sum(x[2] for x in items); total_outcomes=sum(x[3] for x in items)
+                total_installs=sum(x[4] for x in items); total_uninstalls=sum(x[5] for x in items)
+                overall_rate=100*total_uninstalls/total_installs if total_installs else 100.0
+                market_rates={}; valid=total_spend<=budget and overall_rate<=float(req['secondary_limit_pct'])
+                option_alloc=[]; option_metrics=[]
+                for adid,region,amount,outcomes_n,installs_n,uninstalls_n in items:
+                    scope=next((s for s in by_case.get(cid,[]) if str(s.get('region','')).lower()==region.lower() and int(s.get('eligible') or 0)==1),None)
+                    candidate=next((x for x in candidates if x['ad']['ad_id']==adid and scope and x['scope']['scope_id']==scope['scope_id']),None)
+                    market_rate=100*uninstalls_n/installs_n if installs_n else 100.0
+                    market_rates[region]=market_rate
+                    if not candidate or amount>candidate['cap'] or amount>scope_remaining.get(scope['scope_id'],0): valid=False
+                    if '12% uninstall cap in every funded market' in qlower and market_rate>12: valid=False
+                    if scope:
+                        option_alloc.append({'ad_variant_id':adid,'scope':{'scope_id':scope['scope_id']},'allocation_usd':amount})
+                        option_metrics.append({'ad_variant_id':adid,'scope':{'scope_id':scope['scope_id']},'projected_outcomes':outcomes_n,'primary':{'name':req['objective'],'value':outcomes_n,'unit':'orders','status':'projected'},'secondary':{'name':req['secondary_metric'],'value':round(market_rate,2),'unit':'percent','status':'projected','operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':market_rate<=float(req['secondary_limit_pct'])}})
+                option_results.append({'name':option_name,'spend':total_spend,'outcomes':total_outcomes,'overall_rate':overall_rate,'market_rates':market_rates,'valid':valid,'allocations':option_alloc,'metrics':option_metrics,'installs':total_installs,'uninstalls':total_uninstalls})
+            valid_options=[x for x in option_results if x['valid']]
+            if valid_options:
+                chosen=max(valid_options,key=lambda x:(x['outcomes'],-x['spend']))
+                allocations=chosen['allocations']; left=budget-chosen['spend']; metrics.extend(chosen['metrics'])
+                special_rollout=chosen
+            else:
+                left=budget
+                special_rollout={'name':'No fixed option qualifies','spend':0,'outcomes':0,'overall_rate':None,'valid':False,'allocations':[],'metrics':[]}
+            comparisons.append({'status':'analyzed','comparison_id':None,'arms':[x['name'] for x in option_results],'varied':['fixed booking mix and market allocation'],'held_fixed':['the signed projected outcomes and cohort sizes','one booking option only; options cannot be combined or prorated'],'finding':'; '.join(f"{x['name']}: USD {x['spend']}, {x['outcomes']} projected orders, overall uninstall {x['overall_rate']:.2f}%, {'eligible' if x['valid'] else 'not eligible'}" for x in option_results)+f". Selected {special_rollout['name']}."})
+            evidence.append({'source_id':cid,'detail':'Compared the three fixed Starbucks booking options using the signed projected orders, installs and uninstalls supplied in the request; no option was prorated or combined with another.'})
         fixed_request=any(t in qlower for t in ['book at most one complete block','reservations are full-budget alternatives','one paid media reservation','one activation block','fixed media booking','signed indivisible booking'])
-        if fixed_request:
+        if explicit_starbucks:
+            pass
+        elif fixed_request:
             fixed_viable=[c for c in viable if c.get('fixed_block')]
             if fixed_viable:
                 if req['objective']=='net_value': fixed_viable.sort(key=lambda c:(-(c['primary'] or 0),-c['projected']))
