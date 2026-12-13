@@ -51,7 +51,8 @@ def main():
     tests=read_db('ab_tests.sqlite','ab_tests')
     segments=read_db('video_segment_metrics.sqlite','video_segment_metrics')
     by_campaign=defaultdict(list); by_case=defaultdict(list)
-    for a in ads:\n        if a.get('ad_source')=='campaign': by_campaign[a['campaign_id']].append(a)
+    for a in ads:
+        if a.get('ad_source')=='campaign': by_campaign[a['campaign_id']].append(a)
     for s in scopes: by_case[s['case_id']].append(s)
     delivery_id={x['delivery_id']:x for x in deliveries}
     ad_id={x['ad_id']:x for x in ads}
