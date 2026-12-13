@@ -163,7 +163,7 @@ def test_feasibility(reason, question, cutoff, available_budget, decision_deadli
         options.append({'slot':name,'estimated_cost_usd':cost,'required_per_arm':required,'available_per_arm':available,'delivery_capacity_per_day':per_day,'delivery_days':delivery_days,'review_days':review_days,'result_date':result_date.isoformat() if result_date else None,'fits_inventory':fi,'fits_deadline':fd,'fits_budget':fb,'feasible':fi and fd and fb})
     if options:
         feasible=[x for x in options if x['feasible']]
-        chosen=max(feasible or options,key=lambda x:x['required_per_arm'])
+        chosen=(max(feasible,key=lambda x:x['required_per_arm']) if feasible else sorted(options,key=lambda x:(-(int(x['fits_inventory'])+int(x['fits_deadline'])+int(x['fits_budget'])),x['result_date'] or '9999-12-31',x['estimated_cost_usd']))[0])
         return {'test_slot':chosen['slot'] if feasible else 'No feasible signed slot','estimated_cost_usd':chosen['estimated_cost_usd'],'available_for_test_usd':round(available_budget,2),'fits_budget':chosen['fits_budget'],'fits_deadline':chosen['fits_deadline'],'fits_inventory':chosen['fits_inventory'],'result_date':chosen['result_date'],'required_per_arm':chosen['required_per_arm'],'available_per_arm':chosen['available_per_arm'],'delivery_days':chosen['delivery_days'],'review_days':chosen['review_days'],'slot_options':options,'test_feasibility_finding':('Choose '+chosen['slot']+'; it is the largest slot meeting inventory, timing and budget.' if feasible else 'No signed slot meets all inventory, timing and budget requirements by the requested readout.')}
     media=re.search(r'(?:media floor is|media is)\s+\$([0-9]+(?:\.[0-9]+)?)\s+(?:for each arm|per arm)',reason,re.I)
     if not media: return None
@@ -172,10 +172,10 @@ def test_feasibility(reason, question, cutoff, available_budget, decision_deadli
     setup=float(setup_m.group(1)) if setup_m else 0.0
     req_m=re.search(r'(?:each arm must book|slot takes)\s+(\d+)\s+(?:distinct eligible recipients|unique eligible people)(?: per arm)?',reason,re.I)
     av_m=re.search(r'(\d+)\s+(?:approved unique users|available) per arm(?: in total)?',reason,re.I)
-    rate_m=re.search(r'(?:assigned|assign|deliver)\s+(\d+)\s+per arm\s+(?:per day|each day)',reason,re.I)
+    rate_m=re.search(r'(?:(?:assign(?:ed)?|deliver)\s+(\d+)|(\d+)\s+assigned)\s+per arm\s+(?:per day|each day)',reason,re.I)
     required=int(req_m.group(1)) if req_m else 0
     available=int(av_m.group(1)) if av_m else 0
-    per_day=int(rate_m.group(1)) if rate_m else 0
+    per_day=int(rate_m.group(1) or rate_m.group(2)) if rate_m else 0
     delivery_days=math.ceil(required/per_day) if required and per_day else None
     result_date=start+timedelta(days=(delivery_days or 0)+review_days) if start and delivery_days is not None else None
     cost=2*cost_each+setup
