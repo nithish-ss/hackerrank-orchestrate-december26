@@ -261,6 +261,7 @@ def main():
                     lc=valid_limits[0].get('max_spend_usd')
                     if lc is not None: cap=min(cap,float(lc)) if cap is not None else float(lc)
                 if cap is None: cap=budget
+                creative_ok,creative_requirement,creative_segments=creative_check(a,valid_limits,ds,seg_by)
                 cap=max(0,cap) if eligible else 0
                 per_order=per_order_value(req,a['ad_id'],valid_limits)
                 qlower=req.get('question','').lower()
@@ -280,7 +281,11 @@ def main():
                     primary=count; unit='count'
                 limit=float(req['secondary_limit_pct'])
                 meets=None if secval is None or secstatus!='confirmed' else (secval<=limit if req['secondary_operator']=='<=' else secval>=limit)
-                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs,'fixed_block':fixed_block,'projected':projected,'per_order':per_order,'valid_limits':valid_limits})
+                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs,'fixed_block':fixed_block,'projected':projected,'per_order':per_order,'valid_limits':valid_limits,'creative_ok':creative_ok,'creative_requirement':creative_requirement,'creative_segments':creative_segments})
+                if creative_requirement:
+                    evidence.append({'source_id':a['ad_id'],'detail':'Current signed creative requirement: '+creative_requirement+'. Compliance '+('confirmed' if creative_ok else 'not met')+' for the footage/asset actually delivered.'})
+                    for seg in [z for dlv in ds for z in seg_by[dlv['delivery_id']]]:
+                        evidence.append({'source_id':seg['segment_report_id'],'detail':f"Served segment for {a['ad_id']}: {float(seg.get('segment_start_ms') or 0)/1000:.2f}s–{float(seg.get('segment_end_ms') or 0)/1000:.2f}s; {seg.get('cta_clicks')} CTA clicks."})
                 for o in outcome_latest: evidence.append({'source_id':o['report_id'],'detail':f"{a['ad_id']} qualifying {req['success_event']} count {o['count']} reported {o['reported_on']}."})
                 for z in secondary_latest: evidence.append({'source_id':z['report_id'],'detail':f"{req['secondary_metric']} numerator {z.get('numerator')} denominator {z.get('denominator')}; reported {z.get('reported_on')}, settles {z.get('settles_on')}."})
                 for x in ds: evidence.append({'source_id':x['delivery_id'],'detail':f"{a['ad_id']} delivery {x['delivery_date']}, spend USD {float(x.get('spend_usd') or 0):.2f}, impressions {x.get('impressions')}, clicks {x.get('clicks')}."})
@@ -288,9 +293,9 @@ def main():
                 evidence.append({'source_id':a['ad_id'],'detail':f"Campaign creative: asset {a.get('media_path')}; CTA {a.get('cta')}; copy {str(a.get('ad_copy') or '')[:300]}"})
         metrics=[]
         for c in candidates:
-            metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'projected_outcomes':c.get('projected'),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']}})
+            metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'projected_outcomes':c.get('projected'),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']},'creative_compliance':{'status':'not_required' if not c.get('creative_requirement') else ('confirmed' if c.get('creative_ok') else 'not_met'),'requirement':c.get('creative_requirement'),'served_segment_refs':[z.get('segment_report_id') for z in c.get('creative_segments',[])]}})
         m=re.search(r'at least\s+(\d+)\s+confirmed outcomes',req.get('question',''),re.I); min_count=int(m.group(1)) if m else 0
-        viable=[c for c in candidates if c['eligible'] and c['cap']>0 and c['pstatus'] in ('confirmed','projected') and c['secstatus']=='confirmed' and c['meets'] is True and c['count']>=min_count]
+        viable=[c for c in candidates if c['eligible'] and c['cap']>0 and c['pstatus'] in ('confirmed','projected') and c.get('creative_ok',True) and c['secstatus']=='confirmed' and c['meets'] is True and c['count']>=min_count]
         if req['objective']=='net_value':
             viable=[c for c in viable if c['primary'] is not None and c['primary']>0]
             viable.sort(key=lambda c:(-((c['primary'] or 0)/max(c['spend'],0.01)),-(c['primary'] or 0)))
