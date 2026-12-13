@@ -364,7 +364,17 @@ def main():
                 for candidate in candidates:
                     for limit_row in candidate.get('valid_limits',[]):
                         reason=str(limit_row.get('reason') or '')
-                        if any(term in reason.lower() for term in ['per arm','test slot','experiment readout','costs 
+                        if any(term in reason.lower() for term in ['per arm','test slot','experiment readout','costs']):
+                            test_notes.append((day(limit_row.get('effective_on')) or date.min,reason))
+                if test_notes:
+                    test_notes.sort(key=lambda x:x[0],reverse=True)
+                    plan=test_feasibility(test_notes[0][1],req.get('question',''),cutoff,left,req.get('decision_deadline'))
+                    if plan:
+                        proposal.update(plan)
+                        proposal['decision_rule'] += ' Proceed only if signed inventory, full two-arm cost and settled readout timing all fit.'
+                        proposal['finding']=plan['test_feasibility_finding']
+                comparisons.append(proposal)
+                creative.append({'ad_variant_id':a['ad_id'],'element':'single creative element','proposed_change':'Run a controlled one-variable edit against the current creative; hold audience, offer, CTA, placement and spend constant.','reference':a.get('media_path')})
         selected={x['ad_variant_id'] for x in allocations}
         for c in candidates:
             if c['ad']['ad_id'] not in selected: continue
