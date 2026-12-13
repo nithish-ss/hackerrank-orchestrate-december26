@@ -1,0 +1,166 @@
+from __future__ import annotations
+import csv, json, sqlite3, re, math
+from pathlib import Path
+from collections import defaultdict
+from datetime import date
+
+ROOT=Path(__file__).resolve().parents[1]
+DATA=ROOT/'dataset'
+OUT=ROOT/'output.csv'
+FIELDS=['case_id','allocations_json','unallocated_budget_usd','decision_metrics_json','creative_recommendations_json','comparisons_json','evidence_refs_json','rationale']
+
+def read_db(file,table):
+    con=sqlite3.connect(DATA/file); con.row_factory=sqlite3.Row
+    rows=[dict(x) for x in con.execute('SELECT * FROM '+table)]
+    con.close(); return rows
+
+def day(x):
+    try: return date.fromisoformat(str(x)[:10]) if x else None
+    except Exception: return None
+
+def js(x): return json.dumps(x,ensure_ascii=False,separators=(',',':'))
+
+def unit_value(req,ad):
+    if req.get('outcome_value_usd'):
+        try: return float(req['outcome_value_usd'])
+        except Exception: pass
+    q=req.get('question','')
+    patterns=[rf'{re.escape(ad)}[^$\n]{{0,100}}\$\s*([0-9]+(?:\.[0-9]+)?)',rf'\$\s*([0-9]+(?:\.[0-9]+)?)[^\n]{{0,100}}{re.escape(ad)}']
+    for p in patterns:
+        m=re.search(p,q,re.I)
+        if m: return float(m.group(1))
+    return 0.0
+
+def main():
+    ads=read_db('ads.sqlite','ads'); scopes=read_db('case_scopes.sqlite','case_scopes')
+    deliveries=read_db('delivery_report.sqlite','delivery_report')
+    outcomes=read_db('outcome_reports.sqlite','outcome_reports')
+    secondary=read_db('secondary_reports.sqlite','secondary_reports')
+    limits=read_db('ad_limits.sqlite','ad_limits')
+    tests=read_db('ab_tests.sqlite','ab_tests')
+    segments=read_db('video_segment_metrics.sqlite','video_segment_metrics')
+    by_campaign=defaultdict(list); by_case=defaultdict(list)
+    for a in ads: by_campaign[a['campaign_id']].append(a)
+    for s in scopes: by_case[s['case_id']].append(s)
+    delivery_id={x['delivery_id']:x for x in deliveries}
+    ad_id={x['ad_id']:x for x in ads}
+    out_by=defaultdict(list); sec_by=defaultdict(list); test_by=defaultdict(list); seg_by=defaultdict(list); limit_by=defaultdict(list)
+    for x in outcomes: out_by[x['delivery_id']].append(x)
+    for x in secondary: sec_by[x['delivery_id']].append(x)
+    for x in tests: test_by[x['delivery_id']].append(x)
+    for x in segments: seg_by[x['delivery_id']].append(x)
+    for x in limits: limit_by[(x['scope_id'],x['ad_id'])].append(x)
+    with open(DATA/'marketing_requests.csv',newline='',encoding='utf-8-sig') as f: requests=list(csv.DictReader(f))
+    results=[]
+    for req in requests:
+        cid=req['case_id']; cutoff=day(req.get('as_of')); budget=float(req.get('budget_usd') or 0)
+        candidates=[]; evidence=[{'source_id':cid,'detail':f"Cutoff {req.get('as_of')}; budget USD {budget:.2f}; objective {req.get('objective')}."}]
+        for ref in re.findall(r'delivery_\d+',req.get('question','')):
+            x=delivery_id.get(ref)
+            if x and (not cutoff or day(x['delivery_date'])<=cutoff):
+                a=ad_id.get(x['ad_id'],{})
+                evidence.append({'source_id':ref,'detail':f"Reference extract for {a.get('brand')} {x['ad_id']}: {x['delivery_date']}, scope {x['scope_id']}, spend USD {float(x.get('spend_usd') or 0):.2f}, impressions {x.get('impressions')}, clicks {x.get('clicks')}. Benchmark only; not an eligible placement by itself."})
+        for s in by_case.get(cid,[]):
+            eligible=int(s.get('eligible') or 0)==1
+            scope_cap=s.get('max_spend_usd')
+            evidence.append({'source_id':s['scope_id'],'detail':f"{'Eligible' if eligible else 'Ineligible'} placement {s.get('region') or s.get('country')}; audience {s.get('audience')}; scope cap {scope_cap}."})
+            for a in by_campaign.get(req['campaign_id'],[]):
+                ds=[x for x in deliveries if x['scope_id']==s['scope_id'] and x['ad_id']==a['ad_id'] and (not cutoff or day(x['delivery_date'])<=cutoff)]
+                if not ds: continue
+                spend=sum(float(x.get('spend_usd') or 0) for x in ds); ors=[]; srs=[]
+                for dlv in ds:
+                    ors += [o for o in out_by[dlv['delivery_id']] if o['event']==req['success_event'] and (not cutoff or day(o.get('reported_on'))<=cutoff) and (not o.get('settles_on') or not cutoff or day(o['settles_on'])<=cutoff)]
+                    srs += [z for z in sec_by[dlv['delivery_id']] if z['metric']==req['secondary_metric'] and (not cutoff or day(z.get('reported_on'))<=cutoff)]
+                count=sum(float(o.get('count') or 0) for o in ors)
+                valid=[z for z in srs if z.get('numerator') is not None and (not z.get('settles_on') or not cutoff or day(z['settles_on'])<=cutoff)]
+                pending=any(z.get('numerator') is None or (z.get('settles_on') and cutoff and day(z['settles_on'])>cutoff) for z in srs)
+                den=sum(float(z.get('denominator') or 0) for z in valid); num=sum(float(z.get('numerator') or 0) for z in valid)
+                secval=100*num/den if den else None
+                secstatus='confirmed' if den and not pending else ('partial_window' if den else ('pending' if pending else 'unavailable'))
+                if req['objective']=='cost_per_outcome': primary=spend/count if count else None; unit='USD'; pstatus='confirmed' if count else 'unavailable'
+                elif req['objective']=='net_value': primary=count*unit_value(req,a['ad_id'])-spend; unit='USD net value'; pstatus='confirmed' if ors else 'unavailable'
+                else: primary=count; unit='count'; pstatus='confirmed' if ors else 'unavailable'
+                valid_limits=[z for z in limit_by[(s['scope_id'],a['ad_id'])] if not cutoff or (day(z.get('effective_on')) and day(z['effective_on'])<=cutoff and (not z.get('reported_on') or day(z['reported_on'])<=cutoff))]
+                valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min),reverse=True)
+                cap=float(scope_cap) if scope_cap not in (None,'') else None
+                if valid_limits:
+                    lc=valid_limits[0].get('max_spend_usd')
+                    if lc is not None: cap=min(cap,float(lc)) if cap is not None else float(lc)
+                if cap is None: cap=budget
+                cap=max(0,cap) if eligible else 0
+                limit=float(req['secondary_limit_pct'])
+                meets=None if secval is None else (secval<=limit if req['secondary_operator']=='<=' else secval>=limit)
+                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs})
+                for o in ors: evidence.append({'source_id':o['report_id'],'detail':f"{a['ad_id']} qualifying {req['success_event']} count {o['count']} reported {o['reported_on']}."})
+                for z in srs: evidence.append({'source_id':z['report_id'],'detail':f"{req['secondary_metric']} numerator {z.get('numerator')} denominator {z.get('denominator')}; reported {z.get('reported_on')}, settles {z.get('settles_on')}."})
+                for x in ds: evidence.append({'source_id':x['delivery_id'],'detail':f"{a['ad_id']} delivery {x['delivery_date']}, spend USD {float(x.get('spend_usd') or 0):.2f}, impressions {x.get('impressions')}, clicks {x.get('clicks')}."})
+                for z in valid_limits: evidence.append({'source_id':z['limit_id'],'detail':z.get('reason') or f"Authorized cap USD {z.get('max_spend_usd')}."})
+        metrics=[]
+        for c in candidates:
+            metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']}})
+        m=re.search(r'at least\s+(\d+)\s+confirmed outcomes',req.get('question',''),re.I); min_count=int(m.group(1)) if m else 0
+        viable=[c for c in candidates if c['eligible'] and c['cap']>0 and c['pstatus']=='confirmed' and c['secstatus']=='confirmed' and c['meets'] is True and c['count']>=min_count]
+        if req['objective']=='cost_per_outcome': viable.sort(key=lambda c:(c['primary'] if c['primary'] is not None else math.inf,-c['count']))
+        elif req['objective']=='net_value': viable.sort(key=lambda c:(-(c['primary'] if c['primary'] is not None else -math.inf),-c['count']))
+        else: viable.sort(key=lambda c:(-c['count'],c['primary'] if c['primary'] is not None else math.inf))
+        allocations=[]; left=budget
+        for c in viable:
+            if left<=0: break
+            amount=min(left,c['cap'])
+            if amount>0:
+                allocations.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'allocation_usd':round(amount,2)})
+                left-=amount
+        creative=[]; comparisons=[]; seen=set(); q=req.get('question','').lower()
+        if any(t in q for t in ['peer creative','peer ad','from the peer','use the peer']):
+            peer=[a for a in ads if a.get('brand') and a['brand'].lower() in q and a['campaign_id']!=req['campaign_id']]
+            if peer:
+                a=peer[0]; creative.append({'ad_variant_id':None,'element':'peer creative reference','proposed_change':f"Consider adapting the structural idea from {a['brand']}: {str(a.get('ad_copy') or '')[:220]} Keep the client offer, audience and CTA; validate with a controlled test.",'reference':a.get('media_path')})
+                evidence.append({'source_id':a['ad_id'],'detail':f"Peer creative catalog reference from {a['brand']}; not performance evidence or an eligible buy."})
+        for c in candidates:
+            for dlv in c['ds']:
+                for t in test_by[dlv['delivery_id']]:
+                    if t['comparison_id'] in seen or (cutoff and day(t.get('reported_on')) and day(t['reported_on'])>cutoff): continue
+                    seen.add(t['comparison_id']); arms=[x for x in tests if x['comparison_id']==t['comparison_id']]
+                    names=[]; varied=[]; fixed=[]; findings=[]
+                    for arm in arms:
+                        names.append(arm['arm_id']); varied.append(arm.get('changed_element') or ''); fixed.append(arm.get('held_fixed') or '')
+                        ad_delivery=delivery_id.get(arm['delivery_id'])
+                        if not ad_delivery: continue
+                        count=sum(float(o.get('count') or 0) for o in out_by[arm['delivery_id']] if o['event']==req['success_event'] and (not cutoff or day(o.get('reported_on'))<=cutoff) and (not o.get('settles_on') or not cutoff or day(o['settles_on'])<=cutoff))
+                        spend=float(ad_delivery.get('spend_usd') or 0)
+                        zrows=[z for z in sec_by[arm['delivery_id']] if z['metric']==req['secondary_metric'] and z.get('numerator') is not None and (not cutoff or day(z.get('reported_on'))<=cutoff) and (not z.get('settles_on') or not cutoff or day(z['settles_on'])<=cutoff)]
+                        zden=sum(float(z.get('denominator') or 0) for z in zrows); znum=sum(float(z.get('numerator') or 0) for z in zrows)
+                        rate=100*znum/zden if zden else None; cpa=spend/count if count else None
+                        findings.append(f"{arm['arm_id']}: {int(count)} outcomes, spend USD {spend:.2f}, CPA {f'{cpa:.2f}' if cpa is not None else 'pending'}, secondary {f'{rate:.2f}%' if rate is not None else 'pending'}")
+                    comparisons.append({'status':'analyzed','comparison_id':t['comparison_id'],'arms':names,'varied':list(dict.fromkeys(varied)),'held_fixed':list(dict.fromkeys(fixed)),'finding':'; '.join(findings)+'. Only the stated changed element is attributable.'})
+                    evidence.append({'source_id':t['comparison_id'],'detail':'Completed recorded A/B test; arm assignments, changed element and held-fixed factors retrieved.'})
+        if any(t in q for t in ['test','creative edit','revise the next creative','suggest one idea']) and not any(x['status']=='proposed' for x in comparisons):
+            chosen=viable[0] if viable else (candidates[0] if candidates else None)
+            if chosen:
+                a=chosen['ad']; comparisons.append({'status':'proposed','comparison_id':None,'arms':['current approved creative','single-element revised creative'],'varied':['one creative element only'],'held_fixed':['audience','placement','offer','CTA','budget per arm','delivery window'],'decision_rule':f"Adopt only if {req['success_event']} improves and {req['secondary_metric']} remains {req['secondary_operator']} {req['secondary_limit_pct']}% after both arms settle."})
+                creative.append({'ad_variant_id':a['ad_id'],'element':'single creative element','proposed_change':'Run a controlled one-variable edit against the current creative; hold audience, offer, CTA, placement and spend constant.','reference':a.get('media_path')})
+        selected={x['ad_variant_id'] for x in allocations}
+        for c in candidates:
+            if c['ad']['ad_id'] not in selected: continue
+            segs=[z for dlv in c['ds'] for z in seg_by[dlv['delivery_id']]]
+            if segs:
+                z=max(segs,key=lambda x:float(x.get('cta_clicks') or 0)); start=float(z['segment_start_ms'])/1000; end=float(z['segment_end_ms'])/1000
+                creative.append({'ad_variant_id':c['ad']['ad_id'],'element':'video segment','proposed_change':'Preserve and test this segment as an opening candidate; do not claim causality without an isolated test.','reference':f"{start:.2f}s–{end:.2f}s ({z['segment_report_id']})"})
+                evidence.append({'source_id':z['segment_report_id'],'detail':f"Video segment {start:.2f}s–{end:.2f}s; {z.get('cta_clicks')} CTA clicks."})
+                break
+        dedup=[]; seen_ev=set()
+        for e in evidence:
+            k=(e['source_id'],e['detail'])
+            if k not in seen_ev: seen_ev.add(k); dedup.append(e)
+        funded=', '.join(f"{a['ad_variant_id']} in {next((s.get('region') for s in by_case[cid] if s['scope_id']==a['scope']['scope_id']),a['scope']['scope_id'])} USD {a['allocation_usd']:.0f}" for a in allocations)
+        rationale=(f"Fund {funded}. Only eligible placements with confirmed qualifying outcomes, a confirmed secondary rate within the stated limit, and positive authorized capacity were selected. {('Minimum confirmed outcomes required: '+str(min_count)+'. ') if min_count else ''}Unallocated budget USD {left:.2f} reflects remaining unsupported capacity." if allocations else f"No placement met all eligibility, evidence, secondary-limit, outcome-threshold and capacity requirements by {req.get('as_of')}; preserve budget USD {budget:.2f}.")
+        results.append({'case_id':cid,'allocations_json':js(allocations),'unallocated_budget_usd':round(left,2),'decision_metrics_json':js(metrics),'creative_recommendations_json':js(creative),'comparisons_json':js(comparisons),'evidence_refs_json':js(dedup),'rationale':rationale})
+    assert len(results)==500 and len({x['case_id'] for x in results})==500
+    for x in results:
+        for k in ['allocations_json','decision_metrics_json','creative_recommendations_json','comparisons_json','evidence_refs_json']: assert isinstance(json.loads(x[k]),list)
+        assert x['unallocated_budget_usd']>=0
+    with open(OUT,'w',newline='',encoding='utf-8') as f:
+        w=csv.DictWriter(f,fieldnames=FIELDS,lineterminator='\n'); w.writeheader(); w.writerows(results)
+    print(f'Wrote and validated {len(results)} cases to {OUT}')
+
+if __name__=='__main__': main()
