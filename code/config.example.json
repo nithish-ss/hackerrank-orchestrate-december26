@@ -1,0 +1,8 @@
+{
+  "python_version": "3.12",
+  "data_directory": "../dataset",
+  "output_file": "../output.csv",
+  "model_provider": null,
+  "model_name": null,
+  "external_api_required": false
+}
