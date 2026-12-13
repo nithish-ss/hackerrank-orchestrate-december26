@@ -66,7 +66,7 @@ def creative_check(ad, valid_limits, deliveries, seg_by):
         requirement='served footage must include the Samsung presents cast-led opening'; window=(0,2500)
     elif 'quick share' in note and 'explicitly labeled' in note:
         requirement='served footage must show the Fold8 screen labeled Quick Share'; window=(9000,12000)
-    elif 'train rider visibly holding the bar' in note:
+    elif 'train rider visibly holding' in note:
         requirement='served footage must introduce the bar with a train rider holding it'; required_path='creme-bars-15s'; window=(0,4000)
     elif 'salted caramel creme wrapper' in note:
         requirement='opening footage must show the legible Salted Caramel Creme wrapper'; required_path='creme-bars-6s'; window=(0,1000)
