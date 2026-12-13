@@ -1,0 +1,199 @@
+name: Build and validate submission
+on:
+  push:
+    branches:
+      - "solution/december-hackathon"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out solution branch
+        uses: actions/checkout@v4
+        with:
+          ref: solution/december-hackathon
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generate the full scored output
+        run: python code/main.py
+      - name: Run the full 500-case evaluator
+        run: python code/evaluation/main.py output.csv dataset/marketing_requests.csv
+      - name: Verify the 37 worked sample plans
+        run: |
+          cp output.csv /tmp/output-full.csv
+          cp dataset/marketing_requests.csv /tmp/marketing-requests-full.csv
+          cp dataset/sample_marketing_requests.csv dataset/marketing_requests.csv
+          python code/main.py
+          python - <<'PY'
+          import csv, json
+          with open('output.csv', newline='', encoding='utf-8') as f:
+              actual={r['case_id']:r for r in csv.DictReader(f)}
+          with open('dataset/sample_output.csv', newline='', encoding='utf-8') as f:
+              expected={r['case_id']:r for r in csv.DictReader(f)}
+          def norm(value):
+              data=json.loads(value)
+              return sorted((x['ad_variant_id'],x['scope']['scope_id'],round(float(x['allocation_usd']),2)) for x in data)
+          mismatches=[]
+          for cid, exp in expected.items():
+              act=actual.get(cid)
+              if not act:
+                  mismatches.append(cid+': missing')
+                  continue
+              if norm(act['allocations_json']) != norm(exp['allocations_json']):
+                  mismatches.append(cid+': allocations differ')
+              if abs(float(act['unallocated_budget_usd'])-float(exp['unallocated_budget_usd']))>0.02:
+                  mismatches.append(cid+': unallocated budget differs')
+          print('SAMPLE_CASES',len(expected),'MATCHED',len(expected)-len(mismatches),'MISMATCHES',len(mismatches))
+          if mismatches:
+              print('\n'.join(mismatches))
+              raise SystemExit(1)
+          PY
+          mv /tmp/marketing-requests-full.csv dataset/marketing_requests.csv
+          mv /tmp/output-full.csv output.csv
+      - name: Generate scored traces and transcript materials
+        run: |
+          mkdir -p code/agent-trace agent-trace/chatgpt
+          python - <<'PY'
+          import csv, json, pathlib
+          root=pathlib.Path('.')
+          with (root/'dataset/marketing_requests.csv').open(newline='',encoding='utf-8') as f:
+              requests={r['case_id']:r for r in csv.DictReader(f)}
+          with (root/'output.csv').open(newline='',encoding='utf-8') as f:
+              outputs={r['case_id']:r for r in csv.DictReader(f)}
+          trace_path=root/'code/agent-trace/scored_campaign_traces.jsonl'
+          with trace_path.open('w',encoding='utf-8',newline='\n') as f:
+              for case_id, req in requests.items():
+                  row=outputs[case_id]
+                  trace={
+                      'trace_type':'scored_deterministic_campaign_agent',
+                      'case_id':case_id,
+                      'user_prompt':req['question'],
+                      'request_context':{
+                          'campaign_id':req['campaign_id'],'as_of':req['as_of'],
+                          'budget_usd':req['budget_usd'],'objective':req['objective'],
+                          'success_event':req['success_event'],
+                          'secondary_metric':req['secondary_metric'],
+                          'secondary_operator':req['secondary_operator'],
+                          'secondary_limit_pct':req['secondary_limit_pct']
+                      },
+                      'retrieved_evidence_refs':json.loads(row['evidence_refs_json']),
+                      'decision_metrics':json.loads(row['decision_metrics_json']),
+                      'creative_recommendations':json.loads(row['creative_recommendations_json']),
+                      'comparisons':json.loads(row['comparisons_json']),
+                      'allocations':json.loads(row['allocations_json']),
+                      'unallocated_budget_usd':float(row['unallocated_budget_usd']),
+                      'rationale':row['rationale']
+                  }
+                  f.write(json.dumps(trace,ensure_ascii=False,separators=(',',':'))+'\n')
+          representative=outputs['case_268']
+          req=requests['case_268']
+          one={
+              'trace_type':'representative_scored_campaign_interaction',
+              'note':'This is a representative interaction extracted from the actual scored run, not a raw LLM transcript.',
+              'user_prompt':req['question'],
+              'as_of':req['as_of'],
+              'retrieved_evidence_refs':json.loads(representative['evidence_refs_json']),
+              'decision_metrics':json.loads(representative['decision_metrics_json']),
+              'creative_recommendations':json.loads(representative['creative_recommendations_json']),
+              'comparisons':json.loads(representative['comparisons_json']),
+              'allocations':json.loads(representative['allocations_json']),
+              'unallocated_budget_usd':float(representative['unallocated_budget_usd']),
+              'assistant_response_summary':representative['rationale']
+          }
+          (root/'agent-trace/chatgpt/representative_campaign_interaction.jsonl').write_text(json.dumps(one,ensure_ascii=False,separators=(',',':'))+'\n',encoding='utf-8')
+          readme=('Hosted ChatGPT session export was not available in this environment. No external coding-agent CLI or model API trace is claimed. This representative scored interaction is generated from case_268 input, retrieved evidence references, and the actual output.csv row. The 500 per-case deterministic traces are included separately in code/agent-trace/scored_campaign_traces.jsonl.\n')
+          (root/'agent-trace/chatgpt/README.md').write_text(readme,encoding='utf-8')
+          (root/'code/agent-trace/README.md').write_text('The JSONL file contains one scored decision trace for each of the 500 requests. Each record preserves the request context, retrieved evidence references, decision metrics, creative/comparison outputs, allocation, and rationale from the generated output.csv. It is a deterministic runtime trace, not a raw hidden-reasoning transcript.\n',encoding='utf-8')
+          PY
+          SESSION_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cat > log.txt <<EOF
+          ## __SESSION_TS__ SESSION START
+
+          tool=ChatGPT hosted interface with GitHub repository connector and GitHub Actions
+          model=GPT-6
+          Repo Root=GitHub checkout for nithish-ss/hackerrank-orchestrate-december26
+          Branch=solution/december-hackathon
+          Worktree=GitHub Actions checkout; implementation edits made through the GitHub repository connector
+          Parent Agent=none
+
+          ## __SESSION_TS__ RETAINED KICKOFF CONTEXT (summarized; earlier timestamps unavailable)
+
+          User Prompt:
+          Summary of earlier user turns: "i am ok with whatever , but it should meet hackathon criteria, don't go beyond that"; "ok go ahead"; "my limit for uploading files for today is done"; "i didn't created any fork"; user supplied the fork URL and later asked whether to click Compare & pull request.
+
+          Agent Response Summary:
+          Kept work within the challenge criteria, used the user's fork and a dedicated solution branch, and advised against creating a pull request. No official repository files or HackerRank submission slots were changed.
+
+          Actions:
+          - Read the challenge instructions, output contract, evaluator requirements, dataset guide, and submission/trace instructions.
+          - Created and used the solution/december-hackathon branch in the user's fork.
+          - Retrieved the dataset from the GitHub Actions artifact because the user's daily upload limit was reached.
+          - Inspected all eight SQLite databases, request/sample CSVs, campaign briefs, relevant image/video assets, and served video segment records.
+          - Implemented latest-as-of snapshot handling, eligible campaign-ad/scope filtering, shared scope caps, signed booking/bundle decisions, creative compliance, completed A/B aggregation, and quoted test feasibility.
+          - Compared the generated allocations and unallocated budgets against all 37 worked sample plans.
+
+          Context:
+          tool=ChatGPT hosted interface + GitHub connector + GitHub Actions
+          model=GPT-6
+          Branch=solution/december-hackathon
+          Raw hosted conversation export unavailable; this entry summarizes retained kickoff context and labels the omission. No API keys or private credentials were included.
+
+          ## __SESSION_TS__ USER TURN: "should i click comapre ans pull request"
+
+          User Prompt:
+          "should i click comapre ans pull request"
+
+          Agent Response Summary:
+          Advised not to create a pull request. Work remains on the dedicated branch in the user's fork.
+
+          Actions:
+          - Continued direct edits on solution/december-hackathon.
+          - Kept the official challenge repository untouched.
+
+          Context:
+          tool=ChatGPT hosted interface + GitHub connector
+          model=GPT-6
+          Branch=solution/december-hackathon
+
+          ## __SESSION_TS__ USER TURN: "done"
+
+          User Prompt:
+          "done"
+
+          Agent Response Summary:
+          Interpreted this as confirmation that the user reran the dataset inspection workflow. Retrieved the resulting artifact and continued implementation and validation without requesting another upload.
+
+          Actions:
+          - Downloaded the challenge-dataset artifact from the user's fork.
+          - Inspected dataset schemas and actual records.
+          - Ran the baseline and corrected solution against the worked sample plans.
+          - Generated the full scored output and internal evaluation.
+
+          Context:
+          tool=ChatGPT hosted interface + GitHub connector + GitHub Actions
+          model=GPT-6
+          Branch=solution/december-hackathon
+          No external model API calls were made by the submitted runtime.
+          EOF
+          sed -i "s/__SESSION_TS__/$SESSION_TS/g" log.txt
+          python -m zipfile -c agent-trace.zip agent-trace/
+          python -m zipfile -c chat_transcript.zip log.txt agent-trace.zip
+          (cd code && zip -qr ../code.zip . -x '*/__pycache__/*' '*.pyc' '.venv/*' '*/.venv/*' 'node_modules/*' '*/node_modules/*')
+          unzip -t code.zip
+          python -m zipfile -t agent-trace.zip
+          python -m zipfile -t chat_transcript.zip
+          python -m zipfile -l chat_transcript.zip
+      - name: Upload prepared submission files
+        uses: actions/upload-artifact@v4
+        with:
+          name: submission-package
+          path: |
+            output.csv
+            code.zip
+            chat_transcript.zip
+          if-no-files-found: error
+          retention-days: 7
