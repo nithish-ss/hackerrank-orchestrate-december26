@@ -30,3 +30,11 @@ jobs:
                   print("SAMPLE_ROWS:", rows)
               con.close()
           PY
+
+      - name: Upload challenge dataset for analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: challenge-dataset
+          path: dataset/
+          if-no-files-found: error
+          retention-days: 1
