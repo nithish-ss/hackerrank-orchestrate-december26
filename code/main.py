@@ -151,7 +151,7 @@ def test_feasibility(reason, question, cutoff, available_budget, decision_deadli
     words={'one':1,'two':2,'three':3}
     review_days=words.get(rm.group(1).lower(),int(rm.group(1)) if rm and rm.group(1).isdigit() else 0) if rm else 0
     options=[]
-    for match in re.finditer(r'(Standard|Accelerated) costs \$([0-9]+(?:\.[0-9]+)?) total, needs (\d+) assigned users per arm,([^.]*)',reason,re.I):
+    for match in re.finditer(r'(Standard|Accelerated) costs \$([0-9]+(?:\.[0-9]+)?) total, needs (\d+)(?: assigned users)? per arm,([^.]*)',reason,re.I):
         name=match.group(1); cost=float(match.group(2)); required=int(match.group(3)); tail=match.group(4)
         av=re.search(r'(?:has|with)\s+(\d+)\s+(?:approved unique users|available) per arm in total',tail,re.I)
         rate=re.search(r'(?:delivers|can deliver)\s+(\d+)\s+per arm per day',tail,re.I)
@@ -170,7 +170,7 @@ def test_feasibility(reason, question, cutoff, available_budget, decision_deadli
     cost_each=float(media.group(1))
     setup_m=re.search(r'(?:setup is|setup charge is)\s+\$([0-9]+(?:\.[0-9]+)?) once',reason,re.I)
     setup=float(setup_m.group(1)) if setup_m else 0.0
-    req_m=re.search(r'(?:each arm must book|slot takes)\s+(\d+)\s+(?:distinct eligible recipients|unique eligible people) per arm',reason,re.I)
+    req_m=re.search(r'(?:each arm must book|slot takes)\s+(\d+)\s+(?:distinct eligible recipients|unique eligible people)(?: per arm)?',reason,re.I)
     av_m=re.search(r'(\d+)\s+(?:approved unique users|available) per arm(?: in total)?',reason,re.I)
     rate_m=re.search(r'(?:assigned|assign|deliver)\s+(\d+)\s+per arm\s+(?:per day|each day)',reason,re.I)
     required=int(req_m.group(1)) if req_m else 0
