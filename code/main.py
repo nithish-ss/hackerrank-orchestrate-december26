@@ -63,6 +63,11 @@ def main():
     limits=read_db('ad_limits.sqlite','ad_limits')
     tests=read_db('ab_tests.sqlite','ab_tests')
     segments=read_db('video_segment_metrics.sqlite','video_segment_metrics')
+    brief_by_campaign={}
+    for brief_path in (DATA/'campaign_briefs').glob('*.md'):
+        brief_text=brief_path.read_text(encoding='utf-8')
+        match=re.search(r'Campaign ID.*?\x60(campaign_\d+)\x60',brief_text)
+        if match: brief_by_campaign[match.group(1)]=brief_text
     by_campaign=defaultdict(list); by_case=defaultdict(list)
     for a in ads:
         if a.get('ad_source')=='campaign': by_campaign[a['campaign_id']].append(a)
@@ -79,7 +84,11 @@ def main():
     results=[]
     for req in requests:
         cid=req['case_id']; cutoff=day(req.get('as_of')); budget=float(req.get('budget_usd') or 0)
-        candidates=[]; evidence=[{'source_id':cid,'detail':f"Cutoff {req.get('as_of')}; budget USD {budget:.2f}; objective {req.get('objective')}."}]
+        candidates=[]; evidence=[{'source_id':cid,'detail':f"Cutoff {req.get('as_of')}; budget USD {budget:.2f}; objective {req.get('objective')}; qualifying event {req.get('success_event')}; secondary limit {req.get('secondary_metric')} {req.get('secondary_operator')} {req.get('secondary_limit_pct')}%."}]
+        brief=brief_by_campaign.get(req['campaign_id'])
+        if brief:
+            brief_lines=[x.strip('# ').strip() for x in brief.splitlines() if x.startswith('#') or x.startswith('- **Success criteria**') or x.startswith('- **Qualifying outcome**') or x.startswith('- **Budget**') or x.startswith('- **Decision deadline**')]
+            evidence.append({'source_id':req['campaign_id'],'detail':'Campaign brief: '+'; '.join(brief_lines)[:700]})
         for ref in re.findall(r'delivery_\d+',req.get('question','')):
             x=delivery_id.get(ref)
             if x and (not cutoff or day(x['delivery_date'])<=cutoff):
@@ -88,7 +97,7 @@ def main():
         for s in by_case.get(cid,[]):
             eligible=int(s.get('eligible') or 0)==1
             scope_cap=s.get('max_spend_usd')
-            evidence.append({'source_id':s['scope_id'],'detail':f"{'Eligible' if eligible else 'Ineligible'} placement {s.get('region') or s.get('country')}; audience {s.get('audience')}; scope cap {scope_cap}."})
+            evidence.append({'source_id':s['scope_id'],'detail':f"{'Eligible' if eligible else 'Ineligible'} placement {s.get('region') or s.get('country')}; audience {s.get('audience')}; country {s.get('country')}; platform {s.get('platform')}; channel {s.get('channel')}; device {s.get('device')}; OS {s.get('os')}; language {s.get('language')}; age {s.get('age_band')}; scope cap {scope_cap}."})
             for a in by_campaign.get(req['campaign_id'],[]):
                 ds=[x for x in deliveries if x['scope_id']==s['scope_id'] and x['ad_id']==a['ad_id'] and (not cutoff or day(x['delivery_date'])<=cutoff)]
                 if not ds: continue
@@ -142,7 +151,8 @@ def main():
                 for o in outcome_latest: evidence.append({'source_id':o['report_id'],'detail':f"{a['ad_id']} qualifying {req['success_event']} count {o['count']} reported {o['reported_on']}."})
                 for z in secondary_latest: evidence.append({'source_id':z['report_id'],'detail':f"{req['secondary_metric']} numerator {z.get('numerator')} denominator {z.get('denominator')}; reported {z.get('reported_on')}, settles {z.get('settles_on')}."})
                 for x in ds: evidence.append({'source_id':x['delivery_id'],'detail':f"{a['ad_id']} delivery {x['delivery_date']}, spend USD {float(x.get('spend_usd') or 0):.2f}, impressions {x.get('impressions')}, clicks {x.get('clicks')}."})
-                for z in valid_limits: evidence.append({'source_id':z['limit_id'],'detail':z.get('reason') or f"Authorized cap USD {z.get('max_spend_usd')}."})
+                for z in valid_limits[:1]: evidence.append({'source_id':z['limit_id'],'detail':z.get('reason') or f"Current authorized cap USD {z.get('max_spend_usd')}; remaining capacity {z.get('remaining_capacity')}."})
+                evidence.append({'source_id':a['ad_id'],'detail':f"Campaign creative: asset {a.get('media_path')}; CTA {a.get('cta')}; copy {str(a.get('ad_copy') or '')[:300]}"})
         metrics=[]
         for c in candidates:
             metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'projected_outcomes':c.get('projected'),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']}})
