@@ -38,3 +38,27 @@ jobs:
           path: dataset/
           if-no-files-found: error
           retention-days: 1
+
+      - name: Run baseline and compare worked examples
+        run: |
+          python code/main.py
+          python - <<'PY'
+          import csv, json
+          with open('output.csv', newline='', encoding='utf-8') as f: actual={r['case_id']:r for r in csv.DictReader(f)}
+          with open('dataset/sample_output.csv', newline='', encoding='utf-8') as f: expected={r['case_id']:r for r in csv.DictReader(f)}
+          print('FULL_ROWS', len(actual), 'SAMPLE_ROWS', len(expected))
+          for cid, e in expected.items():
+              a=actual.get(cid)
+              if not a:
+                  print('MISSING',cid); continue
+              diffs=[]
+              for k in ['allocations_json','unallocated_budget_usd']:
+                  if a[k] != e[k]: diffs.append(k)
+              if diffs: print('DIFF',cid,','.join(diffs),'actual_alloc=',a['allocations_json'],'expected_alloc=',e['allocations_json'],'actual_left=',a['unallocated_budget_usd'],'expected_left=',e['unallocated_budget_usd'])
+          PY
+      - name: Upload baseline output
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-output
+          path: output.csv
+          retention-days: 1
