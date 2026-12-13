@@ -31,6 +31,17 @@ def unit_value(req,ad):
         if m: return float(m.group(1))
     return 0.0
 
+def latest_asof(rows, cutoff, date_field='reported_on'):
+    eligible=[x for x in rows if not cutoff or not day(x.get(date_field)) or day(x.get(date_field))<=cutoff]
+    if not eligible: return None
+    return max(eligible,key=lambda x:(day(x.get(date_field)) or date.min,str(x.get('report_id') or '')))
+
+def settled_asof(row, cutoff):
+    return bool(row) and row.get('count') is not None and (not cutoff or not row.get('settles_on') or not day(row.get('settles_on')) or day(row.get('settles_on'))<=cutoff)
+
+def secondary_settled_asof(row, cutoff):
+    return bool(row) and row.get('numerator') is not None and (not cutoff or not row.get('settles_on') or not day(row.get('settles_on')) or day(row.get('settles_on'))<=cutoff)
+
 def main():
     ads=read_db('ads.sqlite','ads'); scopes=read_db('case_scopes.sqlite','case_scopes')
     deliveries=read_db('delivery_report.sqlite','delivery_report')
@@ -40,7 +51,7 @@ def main():
     tests=read_db('ab_tests.sqlite','ab_tests')
     segments=read_db('video_segment_metrics.sqlite','video_segment_metrics')
     by_campaign=defaultdict(list); by_case=defaultdict(list)
-    for a in ads: by_campaign[a['campaign_id']].append(a)
+    for a in ads:\n        if a.get('ad_source')=='campaign': by_campaign[a['campaign_id']].append(a)
     for s in scopes: by_case[s['case_id']].append(s)
     delivery_id={x['delivery_id']:x for x in deliveries}
     ad_id={x['ad_id']:x for x in ads}
@@ -68,18 +79,27 @@ def main():
                 ds=[x for x in deliveries if x['scope_id']==s['scope_id'] and x['ad_id']==a['ad_id'] and (not cutoff or day(x['delivery_date'])<=cutoff)]
                 if not ds: continue
                 spend=sum(float(x.get('spend_usd') or 0) for x in ds); ors=[]; srs=[]
+                pending_outcomes=False; pending_secondary=False; outcome_latest=[]; secondary_latest=[]
                 for dlv in ds:
-                    ors += [o for o in out_by[dlv['delivery_id']] if o['event']==req['success_event'] and (not cutoff or day(o.get('reported_on'))<=cutoff) and (not o.get('settles_on') or not cutoff or day(o['settles_on'])<=cutoff)]
-                    srs += [z for z in sec_by[dlv['delivery_id']] if z['metric']==req['secondary_metric'] and (not cutoff or day(z.get('reported_on'))<=cutoff)]
+                    matched=[o for o in out_by[dlv['delivery_id']] if o['event']==req['success_event']]
+                    latest=latest_asof(matched,cutoff)
+                    if latest:
+                        outcome_latest.append(latest)
+                        if settled_asof(latest,cutoff): ors.append(latest)
+                        else: pending_outcomes=True
+                    smatched=[z for z in sec_by[dlv['delivery_id']] if z['metric']==req['secondary_metric']]
+                    slatest=latest_asof(smatched,cutoff)
+                    if slatest:
+                        secondary_latest.append(slatest)
+                        if secondary_settled_asof(slatest,cutoff): srs.append(slatest)
+                        else: pending_secondary=True
                 count=sum(float(o.get('count') or 0) for o in ors)
-                valid=[z for z in srs if z.get('numerator') is not None and (not z.get('settles_on') or not cutoff or day(z['settles_on'])<=cutoff)]
-                pending=any(z.get('numerator') is None or (z.get('settles_on') and cutoff and day(z['settles_on'])>cutoff) for z in srs)
-                den=sum(float(z.get('denominator') or 0) for z in valid); num=sum(float(z.get('numerator') or 0) for z in valid)
+                den=sum(float(z.get('denominator') or 0) for z in srs); num=sum(float(z.get('numerator') or 0) for z in srs)
                 secval=100*num/den if den else None
-                secstatus='confirmed' if den and not pending else ('partial_window' if den else ('pending' if pending else 'unavailable'))
-                if req['objective']=='cost_per_outcome': primary=spend/count if count else None; unit='USD'; pstatus='confirmed' if count else 'unavailable'
-                elif req['objective']=='net_value': primary=count*unit_value(req,a['ad_id'])-spend; unit='USD net value'; pstatus='confirmed' if ors else 'unavailable'
-                else: primary=count; unit='count'; pstatus='confirmed' if ors else 'unavailable'
+                secstatus='confirmed' if den and not pending_secondary else ('partial_window' if den else ('pending' if pending_secondary else 'unavailable'))
+                if req['objective']=='cost_per_outcome': primary=spend/count if count else None; unit='USD'; pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if ors else 'unavailable')))
+                elif req['objective']=='net_value': primary=count*unit_value(req,a['ad_id'])-spend; unit='USD net value'; pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if ors else 'unavailable')))
+                else: primary=count; unit='count'; pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if ors else 'unavailable')))
                 valid_limits=[z for z in limit_by[(s['scope_id'],a['ad_id'])] if not cutoff or (day(z.get('effective_on')) and day(z['effective_on'])<=cutoff and (not z.get('reported_on') or day(z['reported_on'])<=cutoff))]
                 valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min),reverse=True)
                 cap=float(scope_cap) if scope_cap not in (None,'') else None
@@ -91,8 +111,8 @@ def main():
                 limit=float(req['secondary_limit_pct'])
                 meets=None if secval is None else (secval<=limit if req['secondary_operator']=='<=' else secval>=limit)
                 candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs})
-                for o in ors: evidence.append({'source_id':o['report_id'],'detail':f"{a['ad_id']} qualifying {req['success_event']} count {o['count']} reported {o['reported_on']}."})
-                for z in srs: evidence.append({'source_id':z['report_id'],'detail':f"{req['secondary_metric']} numerator {z.get('numerator')} denominator {z.get('denominator')}; reported {z.get('reported_on')}, settles {z.get('settles_on')}."})
+                for o in outcome_latest: evidence.append({'source_id':o['report_id'],'detail':f"{a['ad_id']} qualifying {req['success_event']} count {o['count']} reported {o['reported_on']}."})
+                for z in secondary_latest: evidence.append({'source_id':z['report_id'],'detail':f"{req['secondary_metric']} numerator {z.get('numerator')} denominator {z.get('denominator')}; reported {z.get('reported_on')}, settles {z.get('settles_on')}."})
                 for x in ds: evidence.append({'source_id':x['delivery_id'],'detail':f"{a['ad_id']} delivery {x['delivery_date']}, spend USD {float(x.get('spend_usd') or 0):.2f}, impressions {x.get('impressions')}, clicks {x.get('clicks')}."})
                 for z in valid_limits: evidence.append({'source_id':z['limit_id'],'detail':z.get('reason') or f"Authorized cap USD {z.get('max_spend_usd')}."})
         metrics=[]
@@ -112,7 +132,7 @@ def main():
                 left-=amount
         creative=[]; comparisons=[]; seen=set(); q=req.get('question','').lower()
         if any(t in q for t in ['peer creative','peer ad','from the peer','use the peer']):
-            peer=[a for a in ads if a.get('brand') and a['brand'].lower() in q and a['campaign_id']!=req['campaign_id']]
+            peer=[a for a in ads if a.get('ad_source')=='peer' and a.get('brand') and a['brand'].lower() in q and a['campaign_id']!=req['campaign_id']]
             if peer:
                 a=peer[0]; creative.append({'ad_variant_id':None,'element':'peer creative reference','proposed_change':f"Consider adapting the structural idea from {a['brand']}: {str(a.get('ad_copy') or '')[:220]} Keep the client offer, audience and CTA; validate with a controlled test.",'reference':a.get('media_path')})
                 evidence.append({'source_id':a['ad_id'],'detail':f"Peer creative catalog reference from {a['brand']}; not performance evidence or an eligible buy."})
@@ -155,7 +175,7 @@ def main():
         funded=', '.join(f"{a['ad_variant_id']} in {next((s.get('region') for s in by_case[cid] if s['scope_id']==a['scope']['scope_id']),a['scope']['scope_id'])} USD {a['allocation_usd']:.0f}" for a in allocations)
         rationale=(f"Fund {funded}. Only eligible placements with confirmed qualifying outcomes, a confirmed secondary rate within the stated limit, and positive authorized capacity were selected. {('Minimum confirmed outcomes required: '+str(min_count)+'. ') if min_count else ''}Unallocated budget USD {left:.2f} reflects remaining unsupported capacity." if allocations else f"No placement met all eligibility, evidence, secondary-limit, outcome-threshold and capacity requirements by {req.get('as_of')}; preserve budget USD {budget:.2f}.")
         results.append({'case_id':cid,'allocations_json':js(allocations),'unallocated_budget_usd':round(left,2),'decision_metrics_json':js(metrics),'creative_recommendations_json':js(creative),'comparisons_json':js(comparisons),'evidence_refs_json':js(dedup),'rationale':rationale})
-    assert len(results)==500 and len({x['case_id'] for x in results})==500
+    assert len(results)==len(requests) and len({x['case_id'] for x in results})==len(requests)
     for x in results:
         for k in ['allocations_json','decision_metrics_json','creative_recommendations_json','comparisons_json','evidence_refs_json']: assert isinstance(json.loads(x[k]),list)
         assert x['unallocated_budget_usd']>=0
