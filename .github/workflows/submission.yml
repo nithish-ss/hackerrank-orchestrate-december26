@@ -49,6 +49,7 @@ jobs:
               if abs(float(act['unallocated_budget_usd'])-float(exp['unallocated_budget_usd']))>0.02:
                   mismatches.append(cid+': unallocated budget differs')
           print('SAMPLE_CASES',len(expected),'MATCHED',len(expected)-len(mismatches),'MISMATCHES',len(mismatches))
+          Path('code/evaluation/sample_validation.md').write_text('# Worked sample validation\\n\\nMatched allocations and unallocated budgets: {}/{} cases.\\n\\nAllocation order and numeric formatting are normalized; ad, scope, amount, and remaining budget are compared.\\n'.format(len(expected)-len(mismatches),len(expected)),encoding='utf-8')
           if mismatches:
               print('\n'.join(mismatches))
               raise SystemExit(1)
