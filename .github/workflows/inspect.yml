@@ -1,0 +1,32 @@
+name: Inspect challenge SQLite schemas
+on:
+  push:
+    branches:
+      - "solution/december-hackathon"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Inspect databases
+        run: |
+          python - <<'PY'
+          import sqlite3, pathlib
+          for path in sorted(pathlib.Path("dataset").glob("*.sqlite")):
+              print("\\n===== DATABASE:", path.name, "=====")
+              con = sqlite3.connect(path)
+              for (name, sql) in con.execute("SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name"):
+                  print("\\nTABLE:", name)
+                  print("DDL:", sql)
+                  cols = [r[1] for r in con.execute(f'PRAGMA table_info("{name}")')]
+                  print("COLUMNS:", cols)
+                  rows = con.execute(f'SELECT * FROM "{name}" LIMIT 2').fetchall()
+                  print("SAMPLE_ROWS:", rows)
+              con.close()
+          PY
