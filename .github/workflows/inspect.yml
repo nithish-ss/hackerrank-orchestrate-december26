@@ -62,3 +62,21 @@ jobs:
           name: baseline-output
           path: output.csv
           retention-days: 1
+
+      - name: Compare worked sample plans
+        run: |
+          cp dataset/marketing_requests.csv /tmp/full_requests.csv
+          cp dataset/sample_marketing_requests.csv dataset/marketing_requests.csv
+          python code/main.py
+          cp /tmp/full_requests.csv dataset/marketing_requests.csv
+          python - <<'PY'
+          import csv, json
+          with open('output.csv', newline='', encoding='utf-8') as f: actual={r['case_id']:r for r in csv.DictReader(f)}
+          with open('dataset/sample_output.csv', newline='', encoding='utf-8') as f: expected={r['case_id']:r for r in csv.DictReader(f)}
+          print('SAMPLE_ROWS',len(actual),'EXPECTED_ROWS',len(expected))
+          for cid,e in expected.items():
+              a=actual.get(cid)
+              if not a: print('MISSING',cid); continue
+              for k in ['allocations_json','unallocated_budget_usd']:
+                  if a[k]!=e[k]: print('DIFF',cid,k,'ACTUAL',a[k],'EXPECTED',e[k])
+          PY
