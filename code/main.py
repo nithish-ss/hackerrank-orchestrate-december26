@@ -44,13 +44,71 @@ def per_order_value(req, ad, valid_limits):
     if not math.isfinite(incentive): incentive=0.0
     return value-incentive
 
-def test_feasibility(reason, question, cutoff, available_budget, decision_deadline=None):
-    reason=str(reason or '')
-    q=str(question or '')
-    if not any(x in reason.lower() for x in ['per arm','test slot','experiment readout','costs (rows, cutoff, date_field='reported_on'):
+def latest_asof(rows, cutoff, date_field='reported_on'):
     eligible=[x for x in rows if not cutoff or not day(x.get(date_field)) or day(x.get(date_field))<=cutoff]
     if not eligible: return None
     return max(eligible,key=lambda x:(day(x.get(date_field)) or date.min,str(x.get('report_id') or '')))
+
+def test_feasibility(reason, question, cutoff, available_budget, decision_deadline=None):
+    reason=str(reason or '')
+    q=str(question or '')
+    low=reason.lower()
+    if not any(x in low for x in ['per arm','test slot','experiment readout','costs']): return None
+    year=cutoff.year if cutoff else 2026
+    start=None
+    m=re.search(r'(?:begins|starts)\s+(\d{4}-\d{2}-\d{2})',reason,re.I)
+    if m: start=day(m.group(1))
+    if not start:
+        m=re.search(r'(?:Start|test slot is)\s+([A-Za-z]+\s+\d{1,2})',reason,re.I)
+        if m:
+            for fmt in ('%B %d %Y','%b %d %Y'):
+                try:
+                    start=datetime.strptime(m.group(1)+' '+str(year),fmt).date()
+                    break
+                except Exception:
+                    pass
+    deadline=None
+    m=re.search(r'(?:by|on)\s+(?:the\s+)?(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})',q,re.I)
+    if not m:
+        m=re.search(r'(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})\s+(?:result\s+)?deadline',q,re.I)
+    if m:
+        try: deadline=datetime.strptime(m.group(1)+' '+m.group(2)+' '+str(year),'%B %d %Y').date()
+        except Exception: pass
+    if not deadline: deadline=day(decision_deadline)
+    rm=re.search(r'allow(?:s)?\s+(one|two|three|\d+)\s+(?:more\s+)?days after delivery',reason,re.I)
+    words={'one':1,'two':2,'three':3}
+    review_days=words.get(rm.group(1).lower(),int(rm.group(1)) if rm and rm.group(1).isdigit() else 0) if rm else 0
+    options=[]
+    for match in re.finditer(r'(Standard|Accelerated) costs \$([0-9]+(?:\.[0-9]+)?) total, needs (\d+) assigned users per arm,([^.]*)',reason,re.I):
+        name=match.group(1); cost=float(match.group(2)); required=int(match.group(3)); tail=match.group(4)
+        av=re.search(r'(?:has|with)\s+(\d+)\s+(?:approved unique users|available) per arm in total',tail,re.I)
+        rate=re.search(r'(?:delivers|can deliver)\s+(\d+)\s+per arm per day',tail,re.I)
+        available=int(av.group(1)) if av else 0
+        per_day=int(rate.group(1)) if rate else 0
+        delivery_days=math.ceil(required/per_day) if per_day else None
+        result_date=start+timedelta(days=(delivery_days or 0)+review_days) if start and delivery_days is not None else None
+        fi=available>=required; fd=bool(result_date and deadline and result_date<=deadline); fb=cost<=available_budget
+        options.append({'slot':name,'estimated_cost_usd':cost,'required_per_arm':required,'available_per_arm':available,'delivery_capacity_per_day':per_day,'delivery_days':delivery_days,'review_days':review_days,'result_date':result_date.isoformat() if result_date else None,'fits_inventory':fi,'fits_deadline':fd,'fits_budget':fb,'feasible':fi and fd and fb})
+    if options:
+        feasible=[x for x in options if x['feasible']]
+        chosen=max(feasible or options,key=lambda x:x['required_per_arm'])
+        return {'test_slot':chosen['slot'] if feasible else 'No feasible signed slot','estimated_cost_usd':chosen['estimated_cost_usd'],'available_for_test_usd':round(available_budget,2),'fits_budget':chosen['fits_budget'],'fits_deadline':chosen['fits_deadline'],'fits_inventory':chosen['fits_inventory'],'result_date':chosen['result_date'],'required_per_arm':chosen['required_per_arm'],'available_per_arm':chosen['available_per_arm'],'delivery_days':chosen['delivery_days'],'review_days':chosen['review_days'],'slot_options':options,'test_feasibility_finding':('Choose '+chosen['slot']+'; it is the largest slot meeting inventory, timing and budget.' if feasible else 'No signed slot meets all inventory, timing and budget requirements by the requested readout.')}
+    media=re.search(r'(?:media floor is|media is)\s+\$([0-9]+(?:\.[0-9]+)?)\s+(?:for each arm|per arm)',reason,re.I)
+    if not media: return None
+    cost_each=float(media.group(1))
+    setup_m=re.search(r'(?:setup is|setup charge is)\s+\$([0-9]+(?:\.[0-9]+)?) once',reason,re.I)
+    setup=float(setup_m.group(1)) if setup_m else 0.0
+    req_m=re.search(r'(?:each arm must book|slot takes)\s+(\d+)\s+(?:distinct eligible recipients|unique eligible people) per arm',reason,re.I)
+    av_m=re.search(r'(\d+)\s+(?:approved unique users|available) per arm(?: in total)?',reason,re.I)
+    rate_m=re.search(r'(?:assigned|assign|deliver)\s+(\d+)\s+per arm\s+(?:per day|each day)',reason,re.I)
+    required=int(req_m.group(1)) if req_m else 0
+    available=int(av_m.group(1)) if av_m else 0
+    per_day=int(rate_m.group(1)) if rate_m else 0
+    delivery_days=math.ceil(required/per_day) if required and per_day else None
+    result_date=start+timedelta(days=(delivery_days or 0)+review_days) if start and delivery_days is not None else None
+    cost=2*cost_each+setup
+    fi=available>=required; fd=bool(result_date and deadline and result_date<=deadline); fb=cost<=available_budget
+    return {'test_slot':'two-arm creative test','estimated_cost_usd':cost,'media_cost_per_arm_usd':cost_each,'one_time_setup_usd':setup,'available_for_test_usd':round(available_budget,2),'fits_budget':fb,'fits_deadline':fd,'fits_inventory':fi,'result_date':result_date.isoformat() if result_date else None,'required_per_arm':required,'available_per_arm':available,'delivery_capacity_per_day':per_day,'delivery_days':delivery_days,'review_days':review_days,'test_feasibility_finding':('The two-arm test fits the signed inventory, timing and remaining budget.' if fi and fd and fb else 'The two-arm test does not fit one or more signed inventory, timing or remaining-budget constraints.')}
 
 def settled_asof(row, cutoff):
     return bool(row) and row.get('count') is not None and (not cutoff or not row.get('settles_on') or not day(row.get('settles_on')) or day(row.get('settles_on'))<=cutoff)
