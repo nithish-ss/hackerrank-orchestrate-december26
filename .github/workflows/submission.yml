@@ -30,6 +30,7 @@ jobs:
           python code/main.py
           python - <<'PY'
           import csv, json
+          from pathlib import Path
           with open('output.csv', newline='', encoding='utf-8') as f:
               actual={r['case_id']:r for r in csv.DictReader(f)}
           with open('dataset/sample_output.csv', newline='', encoding='utf-8') as f:
