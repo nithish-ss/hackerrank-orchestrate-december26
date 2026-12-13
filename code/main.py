@@ -207,12 +207,14 @@ def main():
     for s in scopes: by_case[s['case_id']].append(s)
     delivery_id={x['delivery_id']:x for x in deliveries}
     ad_id={x['ad_id']:x for x in ads}
-    out_by=defaultdict(list); sec_by=defaultdict(list); test_by=defaultdict(list); seg_by=defaultdict(list); limit_by=defaultdict(list)
+    out_by=defaultdict(list); sec_by=defaultdict(list); test_by=defaultdict(list); seg_by=defaultdict(list); limit_by=defaultdict(list); limit_scope_by=defaultdict(list)
     for x in outcomes: out_by[x['delivery_id']].append(x)
     for x in secondary: sec_by[x['delivery_id']].append(x)
     for x in tests: test_by[x['delivery_id']].append(x)
     for x in segments: seg_by[x['delivery_id']].append(x)
-    for x in limits: limit_by[(x['scope_id'],x['ad_id'])].append(x)
+    for x in limits:
+        limit_by[(x['scope_id'],x['ad_id'])].append(x)
+        limit_scope_by[x['scope_id']].append(x)
     with open(DATA/'marketing_requests.csv',newline='',encoding='utf-8-sig') as f: requests=list(csv.DictReader(f))
     results=[]
     for req in requests:
@@ -256,12 +258,18 @@ def main():
                 pstatus=('partial_window' if pending_outcomes and ors else ('pending' if pending_outcomes else ('confirmed' if outcome_latest else 'unavailable')))
                 valid_limits=[z for z in limit_by[(s['scope_id'],a['ad_id'])] if not cutoff or (day(z.get('effective_on')) and day(z['effective_on'])<=cutoff and (not z.get('reported_on') or day(z['reported_on'])<=cutoff))]
                 valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min,str(z.get('limit_id') or '')),reverse=True)
+                scope_valid_limits=[z for z in limit_scope_by[s['scope_id']] if not cutoff or (day(z.get('effective_on')) and day(z['effective_on'])<=cutoff and (not z.get('reported_on') or day(z['reported_on'])<=cutoff))]
+                scope_valid_limits.sort(key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min,str(z.get('limit_id') or '')),reverse=True)
+                signed_handoff=any('signed trafficking handoff' in str(z.get('reason') or '').lower() for z in scope_valid_limits)
+                creative_limits=sorted(scope_valid_limits+valid_limits,key=lambda z:(day(z.get('effective_on')) or date.min,day(z.get('reported_on')) or date.min,1 if z.get('ad_id')==a['ad_id'] else 0),reverse=True)
                 cap=float(scope_cap) if scope_cap not in (None,'') else None
                 if valid_limits:
                     lc=valid_limits[0].get('max_spend_usd')
                     if lc is not None: cap=min(cap,float(lc)) if cap is not None else float(lc)
                 if cap is None: cap=budget
-                creative_ok,creative_requirement,creative_segments=creative_check(a,valid_limits,ds,seg_by)
+                creative_ok,creative_requirement,creative_segments=creative_check(a,creative_limits,ds,seg_by)
+                if signed_handoff and not valid_limits:
+                    creative_ok=False; creative_requirement='not included in the current signed trafficking handoff; only its listed trial variants are bookable'
                 cap=max(0,cap) if eligible else 0
                 per_order=per_order_value(req,a['ad_id'],valid_limits)
                 qlower=req.get('question','').lower()
@@ -281,7 +289,7 @@ def main():
                     primary=count; unit='count'
                 limit=float(req['secondary_limit_pct'])
                 meets=None if secval is None or secstatus!='confirmed' else (secval<=limit if req['secondary_operator']=='<=' else secval>=limit)
-                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs,'fixed_block':fixed_block,'projected':projected,'per_order':per_order,'valid_limits':valid_limits,'creative_ok':creative_ok,'creative_requirement':creative_requirement,'creative_segments':creative_segments})
+                candidates.append({'ad':a,'scope':s,'eligible':eligible,'ds':ds,'spend':spend,'count':count,'primary':primary,'unit':unit,'pstatus':pstatus,'sec':secval,'secstatus':secstatus,'meets':meets,'cap':cap,'ors':ors,'srs':srs,'fixed_block':fixed_block,'projected':projected,'per_order':per_order,'valid_limits':valid_limits,'creative_ok':creative_ok,'creative_requirement':creative_requirement,'creative_segments':creative_segments,'creative_limits':creative_limits})
                 if creative_requirement:
                     evidence.append({'source_id':a['ad_id'],'detail':'Current signed creative requirement: '+creative_requirement+'. Compliance '+('confirmed' if creative_ok else 'not met')+' for the footage/asset actually delivered.'})
                     for seg in [z for dlv in ds for z in seg_by[dlv['delivery_id']]]:
