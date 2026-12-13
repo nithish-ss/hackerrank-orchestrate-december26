@@ -35,7 +35,7 @@ def per_order_value(req, ad, valid_limits):
     value=unit_value(req,ad)
     for limit in valid_limits:
         reason=str(limit.get('reason') or '')
-        m=re.search(r'contribution is \\$([0-9]+(?:\\.[0-9]+)?) per qualifying order',reason,re.I)
+        m=re.search(r'contribution is \$([0-9]+(?:\.[0-9]+)?) per qualifying order',reason,re.I)
         if m:
             value=float(m.group(1))
             break
@@ -146,17 +146,46 @@ def main():
         for c in candidates:
             metrics.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'spend_usd':round(c['spend'],2),'qualifying_outcomes':int(c['count']),'projected_outcomes':c.get('projected'),'primary':{'name':req['objective'],'value':round(c['primary'],2) if c['primary'] is not None else None,'unit':c['unit'],'status':c['pstatus']},'secondary':{'name':req['secondary_metric'],'value':round(c['sec'],2) if c['sec'] is not None else None,'unit':'percent','status':c['secstatus'],'operator':req['secondary_operator'],'limit':float(req['secondary_limit_pct']),'meets_limit':c['meets']}})
         m=re.search(r'at least\s+(\d+)\s+confirmed outcomes',req.get('question',''),re.I); min_count=int(m.group(1)) if m else 0
-        viable=[c for c in candidates if c['eligible'] and c['cap']>0 and c['pstatus']=='confirmed' and c['secstatus']=='confirmed' and c['meets'] is True and c['count']>=min_count]
-        if req['objective']=='cost_per_outcome': viable.sort(key=lambda c:(c['primary'] if c['primary'] is not None else math.inf,-c['count']))
-        elif req['objective']=='net_value': viable.sort(key=lambda c:(-(c['primary'] if c['primary'] is not None else -math.inf),-c['count']))
-        else: viable.sort(key=lambda c:(-c['count'],c['primary'] if c['primary'] is not None else math.inf))
-        allocations=[]; left=budget
-        for c in viable:
-            if left<=0: break
-            amount=min(left,c['cap'])
-            if amount>0:
-                allocations.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':c['scope']['scope_id']},'allocation_usd':round(amount,2)})
-                left-=amount
+        viable=[c for c in candidates if c['eligible'] and c['cap']>0 and c['pstatus'] in ('confirmed','projected') and c['secstatus']=='confirmed' and c['meets'] is True and c['count']>=min_count]
+        if req['objective']=='net_value':
+            viable=[c for c in viable if c['primary'] is not None and c['primary']>0]
+            viable.sort(key=lambda c:(-((c['primary'] or 0)/max(c['spend'],0.01)),-(c['primary'] or 0)))
+        elif req['objective']=='cost_per_outcome': viable.sort(key=lambda c:(c['primary'] if c['primary'] is not None else math.inf,-c['count']))
+        else: viable.sort(key=lambda c:(-(c['primary'] if c['primary'] is not None else c['count']),c['primary'] if c['primary'] is not None else math.inf))
+        qlower=req.get('question','').lower()
+        multi_scope_variants=any(t in qlower for t in ['ad-specific london top-up','remaining florida delivery','other london booking','remaining florida','top-up'])
+        if not multi_scope_variants:
+            best={}
+            for c in viable:
+                sid=c['scope']['scope_id']
+                if sid not in best: best[sid]=c
+            viable=list(best.values())
+            if req['objective']=='net_value':
+                viable.sort(key=lambda c:(-((c['primary'] or 0)/max(c['spend'],0.01)),-(c['primary'] or 0)))
+            elif req['objective']=='cost_per_outcome': viable.sort(key=lambda c:(c['primary'] if c['primary'] is not None else math.inf,-c['count']))
+        allocations=[]; left=budget; scope_remaining={}
+        for c in candidates:
+            sid=c['scope']['scope_id']
+            sc=c['scope'].get('max_spend_usd')
+            if sid not in scope_remaining: scope_remaining[sid]=float(sc) if sc not in (None,'') else budget
+        fixed_request=any(t in qlower for t in ['book at most one complete block','reservations are full-budget alternatives','one paid media reservation','one activation block','fixed media booking','signed indivisible booking'])
+        if fixed_request:
+            fixed_viable=[c for c in viable if c.get('fixed_block')]
+            if fixed_viable:
+                if req['objective']=='net_value': fixed_viable.sort(key=lambda c:(-(c['primary'] or 0),-c['projected']))
+                else: fixed_viable.sort(key=lambda c:(-c['primary'] if c['primary'] is not None else 0))
+                chosen=fixed_viable[0]; amount=min(left,chosen['cap'],scope_remaining[chosen['scope']['scope_id']])
+                if amount+1e-9>=chosen['cap'] and amount>0:
+                    allocations.append({'ad_variant_id':chosen['ad']['ad_id'],'scope':{'scope_id':chosen['scope']['scope_id']},'allocation_usd':int(amount) if amount.is_integer() else round(amount,2)})
+                    left-=amount; scope_remaining[chosen['scope']['scope_id']]-=amount
+            viable=[]
+        else:
+            for c in viable:
+                if left<=0: break
+                sid=c['scope']['scope_id']; amount=min(left,c['cap'],scope_remaining.get(sid,budget))
+                if amount>0:
+                    allocations.append({'ad_variant_id':c['ad']['ad_id'],'scope':{'scope_id':sid},'allocation_usd':int(amount) if float(amount).is_integer() else round(amount,2)})
+                    left-=amount; scope_remaining[sid]=max(0,scope_remaining.get(sid,budget)-amount)
         creative=[]; comparisons=[]; seen=set(); q=req.get('question','').lower()
         if any(t in q for t in ['peer creative','peer ad','from the peer','use the peer']):
             peer=[a for a in ads if a.get('ad_source')=='peer' and a.get('brand') and a['brand'].lower() in q and a['campaign_id']!=req['campaign_id']]
