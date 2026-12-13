@@ -481,7 +481,7 @@ def main():
         funded=', '.join(f"{a['ad_variant_id']} in {next((s.get('region') for s in by_case[cid] if s['scope_id']==a['scope']['scope_id']),a['scope']['scope_id'])} USD {a['allocation_usd']:.0f}" for a in allocations)
         if special_rollout:
             if allocations:
-                rationale=f"Select the {special_rollout['name']}: {special_rollout['outcomes']} projected fulfilled first orders for USD {special_rollout['spend']:.0f}. Its combined uninstall rate is {special_rollout['overall_rate']:.2f}%, within the {req['secondary_limit_pct']:.0f}% account-wide ceiling. The signed fixed bookings cannot be prorated; unallocated budget USD {left:.2f} remains."
+                rationale=f"Select the {special_rollout['name']}: {special_rollout['outcomes']} projected fulfilled first orders for USD {special_rollout['spend']:.0f}. Its combined uninstall rate is {special_rollout['overall_rate']:.2f}%, within the {float(req['secondary_limit_pct']):.0f}% account-wide ceiling. The signed fixed bookings cannot be prorated; unallocated budget USD {left:.2f} remains."
             else:
                 rationale=f"None of the signed fixed booking options meets the budget, eligibility and combined uninstall constraints. Preserve the full USD {budget:.2f}."
         else:
